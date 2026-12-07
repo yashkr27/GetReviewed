@@ -1,0 +1,576 @@
+openapi: 3.0.3
+info:
+  title: Crystal People (Lite) API
+  version: 0.1.0
+  description: |
+    Design contract for the Next.js demo API backed by Supabase. The demo has one
+    manager and 20 seeded employees. All months are calendar months in Asia/Kolkata.
+    The API uses the caller's Supabase session and row-level security for protected
+    database operations. Auth and review responses use Cache-Control no-store.
+    Browser POST requests must originate from the application origin.
+servers:
+  - url: /api
+    description: Same-origin Next.js API
+tags:
+  - name: Auth
+  - name: Manager
+  - name: Employee
+security:
+  - DemoSession: []
+
+paths:
+  /auth/sign-in:
+    post:
+      tags: [Auth]
+      summary: Sign in with a demo account
+      operationId: signIn
+      description: |
+        Verify credentials with Supabase Auth and resolve the role from the seeded
+        profile. The returned role selects the dashboard.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignInRequest'
+      responses:
+        '200':
+          description: Signed in and session cookies set.
+          headers:
+            Set-Cookie:
+              description: HttpOnly, SameSite=Lax cookies carrying the Supabase access and refresh tokens. Secure over HTTPS.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Invalid demo credentials. The response does not identify whether the account exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: INVALID_CREDENTIALS
+                message: Check your email and password, then try again.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /auth/sign-out:
+    post:
+      tags: [Auth]
+      summary: End the current demo session
+      operationId: signOut
+      description: |
+        Revoke the current session's refresh token and clear its cookies. If there
+        is no active session, clear stale cookies and return the same success status.
+      security: []
+      responses:
+        '204':
+          description: Signed out. No response body.
+          headers:
+            Set-Cookie:
+              description: Expires the session cookies.
+              schema:
+                type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /manager/dashboard:
+    get:
+      tags: [Manager]
+      summary: Get the review queue and progress for a month
+      operationId: getManagerDashboard
+      description: |
+        Return one consistent snapshot of the roster and totals. The current month
+        is used when month is omitted. The month picker includes the current month
+        through the earliest submitted month, including any intervening months.
+        When no reviews exist it shows the current month. Pending employees come
+        first, with names sorted alphabetically within each status. The UI applies
+        All, Pending and Submitted filters to this roster without changing totals.
+      parameters:
+        - name: month
+          in: query
+          description: Selected month. Future months are invalid.
+          schema:
+            $ref: '#/components/schemas/ReviewMonth'
+      responses:
+        '200':
+          description: Counts and roster for the selected month.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagerDashboard'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /manager/employees/{employeeId}/reviews/{month}:
+    parameters:
+      - name: employeeId
+        in: path
+        required: true
+        description: Profile ID of an employee on the signed-in manager's roster.
+        schema:
+          type: string
+          format: uuid
+        example: '00000000-0000-4000-8000-000000000007'
+      - name: month
+        in: path
+        required: true
+        description: Selected calendar month in Asia/Kolkata.
+        schema:
+          $ref: '#/components/schemas/ReviewMonth'
+    get:
+      tags: [Manager]
+      summary: Get a submitted review or the context for a pending review
+      operationId: getReviewContext
+      description: |
+        Return the employee name, selected month and review status. A submitted
+        cycle includes its read-only review. A pending cycle includes the most
+        recent submission from an earlier month when one exists. A pending review
+        can be submitted only for the current month.
+      responses:
+        '200':
+          description: Review context for an employee on the manager's roster.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewContext'
+              example:
+                employeeId: '00000000-0000-4000-8000-000000000007'
+                employeeName: Priya Shah
+                month: '2026-12'
+                status: pending
+                canSubmit: true
+                previousReview:
+                  month: '2026-11'
+                  scores:
+                    outputQuality: 4
+                    attendance: 5
+                    teamwork: 3
+                  feedback: Share draft work earlier so the team can give feedback.
+                  submittedAt: '2026-11-25T09:30:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/EmployeeNotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      tags: [Manager]
+      summary: Submit one review for the selected employee and month
+      operationId: submitReview
+      description: |
+        The API derives the author from the signed-in manager. The database records
+        the submission timestamp. Return 201 only after the insert is confirmed.
+        A unique key on employee and month resolves simultaneous attempts. If a
+        request times out or receives 503, preserve the input and retry the same
+        employee, month and payload. If a row already exists, return that saved
+        review with REVIEW_ALREADY_SUBMITTED, including after month rollover.
+        If the previous month has closed and has no saved review, return
+        CYCLE_CLOSED. On 201 or REVIEW_ALREADY_SUBMITTED, reload the manager queue.
+        Review next uses the first pending employee from the refreshed current queue.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitReviewRequest'
+            example:
+              scores:
+                outputQuality: 4
+                attendance: 5
+                teamwork: 4
+              feedback: The monthly report was accurate. Keep sharing drafts early.
+      responses:
+        '201':
+          description: Review saved and available to the employee on their next successful fetch.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Review'
+              example:
+                month: '2026-12'
+                scores:
+                  outputQuality: 4
+                  attendance: 5
+                  teamwork: 4
+                feedback: The monthly report was accurate. Keep sharing drafts early.
+                submittedAt: '2026-12-07T09:30:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/EmployeeNotFound'
+        '409':
+          description: A saved review exists, or the selected month has closed.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/DuplicateReview'
+                  - $ref: '#/components/schemas/ClosedCycle'
+              examples:
+                duplicate:
+                  value:
+                    code: REVIEW_ALREADY_SUBMITTED
+                    message: A review was already submitted for this employee and month.
+                    review:
+                      month: '2026-12'
+                      scores:
+                        outputQuality: 4
+                        attendance: 5
+                        teamwork: 4
+                      feedback: The monthly report was accurate. Keep sharing drafts early.
+                      submittedAt: '2026-12-07T09:30:00Z'
+                closed:
+                  value:
+                    code: CYCLE_CLOSED
+                    message: This review month has closed. Return to the current queue.
+        '422':
+          description: The JSON body contains missing or invalid review fields.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              example:
+                code: VALIDATION_ERROR
+                message: Check your scores and feedback.
+                fields:
+                  scores.attendance: Choose a whole number from 1 to 5.
+                  feedback: Enter written feedback.
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /employee/reviews:
+    get:
+      tags: [Employee]
+      summary: Get the signed-in employee's review history
+      operationId: getMyReviews
+      description: |
+        Resolve the employee from the authenticated session. Return only that
+        employee's submitted reviews, newest month first. The first row supplies
+        the latest review. Absence of the current month means it is pending.
+        The frontend plots the current and previous five calendar months on a fixed
+        1–5 scale, using gaps for missing months. All older rows remain in history.
+      responses:
+        '200':
+          description: Current month and the employee's own submitted reviews.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmployeeHistory'
+              examples:
+                currentPending:
+                  value:
+                    currentMonth: '2026-12'
+                    reviews:
+                      - month: '2026-11'
+                        scores:
+                          outputQuality: 4
+                          attendance: 5
+                          teamwork: 3
+                        feedback: Share draft work earlier so the team can give feedback.
+                        submittedAt: '2026-11-25T09:30:00Z'
+                firstReviewPending:
+                  value:
+                    currentMonth: '2026-12'
+                    reviews: []
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+components:
+  securitySchemes:
+    DemoSession:
+      type: apiKey
+      in: cookie
+      name: crystal_session
+      description: |
+        The Next.js app sets crystal_session with the Supabase access token at sign-in,
+        plus an HttpOnly crystal_refresh cookie for session renewal. Same-origin
+        browser requests send the cookies automatically. The server verifies the
+        Supabase session and resolves the caller's seeded profile on protected requests.
+  responses:
+    BadRequest:
+      description: Malformed JSON or invalid request parameters for this operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INVALID_REQUEST
+            message: Check the submitted data and try again.
+    Unauthenticated:
+      description: A valid demo session is required.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNAUTHENTICATED
+            message: Sign in to continue.
+    Forbidden:
+      description: The caller's role or the request origin is not permitted for this operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: FORBIDDEN
+            message: This action is unavailable for your session.
+    EmployeeNotFound:
+      description: No employee with this ID is visible on the manager's roster.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: EMPLOYEE_NOT_FOUND
+            message: This employee is unavailable in your roster.
+    Unavailable:
+      description: The service failed to complete or confirm the operation. Retry is available.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: SERVICE_UNAVAILABLE
+            message: The request could not be confirmed. Try again.
+  schemas:
+    SignInRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: manager@example.com
+        password:
+          type: string
+          format: password
+          minLength: 1
+          writeOnly: true
+    SessionProfile:
+      type: object
+      required: [id, displayName, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [manager, employee]
+    ReviewMonth:
+      type: string
+      pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'
+      description: Calendar month in Asia/Kolkata. The database stores it as the first day of the month.
+      example: '2026-12'
+    ReviewStatus:
+      type: string
+      enum: [pending, submitted]
+    Score:
+      type: integer
+      minimum: 1
+      maximum: 5
+      description: |
+        1 means Far below expectations, 2 Below expectations, 3 Meets
+        expectations, 4 Exceeds expectations and 5 Consistently exceeds expectations.
+      example: 4
+    Scores:
+      type: object
+      additionalProperties: false
+      required: [outputQuality, attendance, teamwork]
+      properties:
+        outputQuality:
+          allOf:
+            - $ref: '#/components/schemas/Score'
+          description: Accuracy and completeness of work.
+        attendance:
+          allOf:
+            - $ref: '#/components/schemas/Score'
+          description: Reliability against the agreed schedule.
+        teamwork:
+          allOf:
+            - $ref: '#/components/schemas/Score'
+          description: Communication and contribution to shared work.
+    Feedback:
+      type: string
+      minLength: 1
+      maxLength: 500
+      pattern: '\S'
+      description: Written feedback containing at least one non-whitespace character.
+    SubmitReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [scores, feedback]
+      properties:
+        scores:
+          $ref: '#/components/schemas/Scores'
+        feedback:
+          $ref: '#/components/schemas/Feedback'
+    Review:
+      type: object
+      required: [month, scores, feedback, submittedAt]
+      properties:
+        month:
+          $ref: '#/components/schemas/ReviewMonth'
+        scores:
+          $ref: '#/components/schemas/Scores'
+        feedback:
+          $ref: '#/components/schemas/Feedback'
+        submittedAt:
+          type: string
+          format: date-time
+          description: Server-generated time of submission.
+    RosterEntry:
+      type: object
+      required: [employeeId, employeeName, status, action]
+      properties:
+        employeeId:
+          type: string
+          format: uuid
+        employeeName:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReviewStatus'
+        action:
+          type: string
+          enum: [review, view, none]
+          description: Use review for current pending, view for submitted, and none for past pending.
+    ManagerDashboard:
+      type: object
+      required: [currentMonth, selectedMonth, availableMonths, total, submitted, remaining, roster]
+      properties:
+        currentMonth:
+          $ref: '#/components/schemas/ReviewMonth'
+        selectedMonth:
+          $ref: '#/components/schemas/ReviewMonth'
+        availableMonths:
+          type: array
+          description: Selectable months, newest first.
+          items:
+            $ref: '#/components/schemas/ReviewMonth'
+        total:
+          type: integer
+          minimum: 0
+          description: The total eligible roster size. This is 20 in the demo.
+          example: 20
+        submitted:
+          type: integer
+          minimum: 0
+          description: Number of eligible employees with a submitted review in the selected month.
+          example: 12
+        remaining:
+          type: integer
+          minimum: 0
+          description: Total minus submitted, including for a past month.
+          example: 8
+        roster:
+          type: array
+          items:
+            $ref: '#/components/schemas/RosterEntry'
+    ReviewContext:
+      type: object
+      required: [employeeId, employeeName, month, status, canSubmit]
+      properties:
+        employeeId:
+          type: string
+          format: uuid
+        employeeName:
+          type: string
+        month:
+          $ref: '#/components/schemas/ReviewMonth'
+        status:
+          $ref: '#/components/schemas/ReviewStatus'
+        canSubmit:
+          type: boolean
+          description: True only while the selected month is current and the review is pending.
+        review:
+          allOf:
+            - $ref: '#/components/schemas/Review'
+          description: Present when status is submitted.
+        previousReview:
+          allOf:
+            - $ref: '#/components/schemas/Review'
+          description: Present for a pending cycle when an earlier review exists.
+    EmployeeHistory:
+      type: object
+      required: [currentMonth, reviews]
+      properties:
+        currentMonth:
+          $ref: '#/components/schemas/ReviewMonth'
+        reviews:
+          type: array
+          description: Submitted reviews only, sorted by month descending.
+          items:
+            $ref: '#/components/schemas/Review'
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    DuplicateReview:
+      type: object
+      required: [code, message, review]
+      properties:
+        code:
+          type: string
+          enum: [REVIEW_ALREADY_SUBMITTED]
+        message:
+          type: string
+        review:
+          $ref: '#/components/schemas/Review'
+    ClosedCycle:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [CYCLE_CLOSED]
+        message:
+          type: string
+    ValidationError:
+      type: object
+      required: [code, message, fields]
+      properties:
+        code:
+          type: string
+          enum: [VALIDATION_ERROR]
+        message:
+          type: string
+        fields:
+          type: object
+          description: Field names or dot-separated field paths mapped to validation messages.
+          additionalProperties:
+            type: string
