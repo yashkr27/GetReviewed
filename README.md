@@ -1,0 +1,1 @@
+Please find the assignment brief attached (Crystal_People_Lite_Assessment.pdf). In short, you will build a simple monthly performance check-in tool for a team of 20 employees using React or Next.js, Supabase, and an AI API.
