@@ -111,6 +111,134 @@ export function appendCookies(response: NextResponse, cookieHeaders: Headers | n
   return response;
 }
 
+type VerifiedTokensResult =
+  | {
+      status: "verified";
+      userId: string;
+      accessToken: string;
+      refreshedSession: Session | null;
+    }
+  | { status: "unauthenticated" }
+  | { status: "unavailable" };
+
+async function verifySessionTokens(
+  accessToken?: string,
+  refreshToken?: string
+): Promise<VerifiedTokensResult> {
+  if (!accessToken && !refreshToken) {
+    return { status: "unauthenticated" };
+  }
+
+  let anonClient: SupabaseClient;
+  try {
+    anonClient = createAnonSupabaseClient();
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      return { status: "unavailable" };
+    }
+    throw err;
+  }
+
+  let activeAccessToken = accessToken ?? null;
+  let userId: string | null = null;
+  let refreshedSession: Session | null = null;
+
+  if (activeAccessToken) {
+    const { data, error } = await anonClient.auth.getUser(activeAccessToken);
+    if (error) {
+      if (isServiceFailure(error)) {
+        return { status: "unavailable" };
+      }
+      activeAccessToken = null;
+    } else if (data.user) {
+      userId = data.user.id;
+    } else {
+      activeAccessToken = null;
+    }
+  }
+
+  if (!userId && refreshToken) {
+    const { data, error } = await anonClient.auth.refreshSession({
+      refresh_token: refreshToken,
+    });
+    if (error) {
+      if (isServiceFailure(error)) {
+        return { status: "unavailable" };
+      }
+      return { status: "unauthenticated" };
+    }
+
+    if (!data.session || !data.user) {
+      return { status: "unauthenticated" };
+    }
+
+    activeAccessToken = data.session.access_token;
+    userId = data.user.id;
+    refreshedSession = data.session;
+  }
+
+  if (!activeAccessToken || !userId) {
+    return { status: "unauthenticated" };
+  }
+
+  return {
+    status: "verified",
+    userId,
+    accessToken: activeAccessToken,
+    refreshedSession,
+  };
+}
+
+export type ServerSessionResult =
+  | { status: "authenticated"; profile: SessionProfile }
+  | { status: "unauthenticated" }
+  | { status: "unknown_role" }
+  | { status: "unavailable" };
+
+/**
+ * Resolves the caller's profile and role from cookie tokens for Server Components
+ * such as `/` without guessing roles or redirecting in a loop.
+ */
+export async function resolveServerSession(
+  accessToken?: string,
+  refreshToken?: string
+): Promise<ServerSessionResult> {
+  const verified = await verifySessionTokens(accessToken, refreshToken);
+  if (verified.status !== "verified") {
+    return { status: verified.status };
+  }
+
+  const userClient = createUserSupabaseClient(verified.accessToken);
+  const { data: profileRow, error: profileError } = await userClient
+    .from("profiles")
+    .select("id, display_name, role")
+    .eq("id", verified.userId)
+    .maybeSingle();
+
+  if (profileError) {
+    if (isServiceFailure(profileError)) {
+      return { status: "unavailable" };
+    }
+    return { status: "unknown_role" };
+  }
+
+  if (
+    !profileRow ||
+    (profileRow.role !== "manager" && profileRow.role !== "employee")
+  ) {
+    return { status: "unknown_role" };
+  }
+
+  return {
+    status: "authenticated",
+    profile: {
+      id: profileRow.id,
+      displayName: profileRow.display_name,
+      role: profileRow.role,
+    },
+  };
+}
+
 export type AuthResult =
   | {
       ok: true;
@@ -140,72 +268,26 @@ export async function authenticateRequest(
     return { ok: false, response: unauthenticated() };
   }
 
-  let anonClient: SupabaseClient;
-  try {
-    anonClient = createAnonSupabaseClient();
-  } catch (err) {
-    if (err instanceof SupabaseConfigError) {
-      return { ok: false, response: unavailable() };
-    }
-    throw err;
+  const verified = await verifySessionTokens(accessToken, refreshToken);
+  if (verified.status === "unavailable") {
+    return { ok: false, response: unavailable() };
   }
-
-  let activeAccessToken = accessToken ?? null;
-  let userId: string | null = null;
-  let rotatedCookies: Headers | null = null;
-
-  if (activeAccessToken) {
-    const { data, error } = await anonClient.auth.getUser(activeAccessToken);
-    if (error) {
-      if (isServiceFailure(error)) {
-        return { ok: false, response: unavailable() };
-      }
-      activeAccessToken = null;
-    } else if (data.user) {
-      userId = data.user.id;
-    } else {
-      activeAccessToken = null;
-    }
-  }
-
-  if (!userId && refreshToken) {
-    const { data, error } = await anonClient.auth.refreshSession({
-      refresh_token: refreshToken,
-    });
-    if (error) {
-      if (isServiceFailure(error)) {
-        return { ok: false, response: unavailable() };
-      }
-      return {
-        ok: false,
-        response: unauthenticated(undefined, buildClearCookieHeaders(secure)),
-      };
-    }
-
-    if (!data.session || !data.user) {
-      return {
-        ok: false,
-        response: unauthenticated(undefined, buildClearCookieHeaders(secure)),
-      };
-    }
-
-    activeAccessToken = data.session.access_token;
-    userId = data.user.id;
-    rotatedCookies = buildSessionCookieHeaders(data.session, secure);
-  }
-
-  if (!activeAccessToken || !userId) {
+  if (verified.status === "unauthenticated") {
     return {
       ok: false,
       response: unauthenticated(undefined, buildClearCookieHeaders(secure)),
     };
   }
 
-  const userClient = createUserSupabaseClient(activeAccessToken);
+  const rotatedCookies = verified.refreshedSession
+    ? buildSessionCookieHeaders(verified.refreshedSession, secure)
+    : null;
+
+  const userClient = createUserSupabaseClient(verified.accessToken);
   const { data: profileRow, error: profileError } = await userClient
     .from("profiles")
     .select("id, display_name, role")
-    .eq("id", userId)
+    .eq("id", verified.userId)
     .maybeSingle();
 
   if (profileError) {

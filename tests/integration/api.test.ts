@@ -172,5 +172,5 @@ describe.skipIf(!hasLiveSupabase)("Live Supabase integration & RLS checks", () =
       })
     );
     expect(signOutRes.status).toBe(204);
-  });
+  }, 25000);
 });
