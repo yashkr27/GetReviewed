@@ -7,6 +7,7 @@ import { GET as managerDashboardGet } from "@/app/api/manager/dashboard/route";
 import {
   GET as reviewContextGet,
   POST as submitReviewPost,
+  PUT as updateReviewPut,
 } from "@/app/api/manager/employees/[employeeId]/reviews/[month]/route";
 import { GET as employeeReviewsGet } from "@/app/api/employee/reviews/route";
 import { createAnonSupabaseClient } from "@/lib/supabase";
@@ -65,6 +66,18 @@ describe.skipIf(!hasLiveSupabase)("Live Supabase integration & RLS checks", () =
     expect(dash.total).toBe(20);
     expect(dash.submitted).toBe(12);
     expect(dash.remaining).toBe(8);
+
+    // 3b. Past cycle dashboard omits pending employees
+    const pastDashRes = await managerDashboardGet(
+      new Request(`http://localhost:3000/api/manager/dashboard?month=${previousMonth}`, {
+        headers: { cookie: mgrCookie },
+      })
+    );
+    expect(pastDashRes.status).toBe(200);
+    const pastDash = await pastDashRes.json();
+    expect(pastDash.roster.every((r: { status: string }) => r.status === "submitted")).toBe(
+      true
+    );
 
     const priyaId = "00000000-0000-4000-8000-000000000002";
 
@@ -133,6 +146,41 @@ describe.skipIf(!hasLiveSupabase)("Live Supabase integration & RLS checks", () =
     expect(dupRes.status).toBe(409);
     expect((await dupRes.json()).code).toBe("REVIEW_ALREADY_SUBMITTED");
 
+    // 6b. Edit current-cycle review via PUT (requires 0002 migration) & verify past-cycle PUT returns 409 CYCLE_CLOSED
+    const updatedFeedback = "Updated integration test review feedback.";
+    const editRes = await updateReviewPut(
+      new Request(
+        `http://localhost:3000/api/manager/employees/${priyaId}/reviews/${currentMonth}`,
+        {
+          method: "PUT",
+          headers: { origin: "http://localhost:3000", cookie: mgrCookie },
+          body: JSON.stringify({
+            scores: { outputQuality: 5, attendance: 5, teamwork: 4 },
+            feedback: updatedFeedback,
+          }),
+        }
+      ),
+      { params: Promise.resolve({ employeeId: priyaId, month: currentMonth }) }
+    );
+    expect(editRes.status).toBe(200);
+
+    const pastEditRes = await updateReviewPut(
+      new Request(
+        `http://localhost:3000/api/manager/employees/${priyaId}/reviews/${previousMonth}`,
+        {
+          method: "PUT",
+          headers: { origin: "http://localhost:3000", cookie: mgrCookie },
+          body: JSON.stringify({
+            scores: { outputQuality: 5, attendance: 5, teamwork: 5 },
+            feedback: "Should fail on past cycle.",
+          }),
+        }
+      ),
+      { params: Promise.resolve({ employeeId: priyaId, month: previousMonth }) }
+    );
+    expect(pastEditRes.status).toBe(409);
+    expect((await pastEditRes.json()).code).toBe("CYCLE_CLOSED");
+
     // 7. Sign in as Priya Nair and verify visibility + role isolation
     const empSignIn = await signInPost(
       new Request("http://localhost:3000/api/auth/sign-in", {
@@ -155,7 +203,7 @@ describe.skipIf(!hasLiveSupabase)("Live Supabase integration & RLS checks", () =
     expect(empHistRes.status).toBe(200);
     const empHist = await empHistRes.json();
     expect(empHist.reviews[0].month).toBe(currentMonth);
-    expect(empHist.reviews[0].feedback).toBe(payload.feedback);
+    expect(empHist.reviews[0].feedback).toBe(updatedFeedback);
 
     const forbiddenDash = await managerDashboardGet(
       new Request("http://localhost:3000/api/manager/dashboard", {

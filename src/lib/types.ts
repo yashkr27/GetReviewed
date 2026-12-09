@@ -46,6 +46,7 @@ export interface ReviewContext {
   month: string;
   status: ReviewStatus;
   canSubmit: boolean;
+  canEdit: boolean;
   review?: Review;
   previousReview?: Review;
 }

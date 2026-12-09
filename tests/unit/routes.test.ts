@@ -49,6 +49,7 @@ import { GET as managerDashboardGet } from "@/app/api/manager/dashboard/route";
 import {
   GET as reviewContextGet,
   POST as submitReviewPost,
+  PUT as updateReviewPut,
 } from "@/app/api/manager/employees/[employeeId]/reviews/[month]/route";
 import { GET as employeeReviewsGet } from "@/app/api/employee/reviews/route";
 
@@ -60,7 +61,7 @@ const EMPLOYEE_ID = "00000000-0000-4000-8000-000000000002";
  */
 function makeQueryChain(response: { data: unknown; error: unknown }) {
   const chain: Record<string, unknown> = {};
-  const methods = ["select", "eq", "lt", "order", "limit", "insert"];
+  const methods = ["select", "eq", "lt", "order", "limit", "insert", "update"];
   for (const m of methods) {
     chain[m] = () => chain;
   }
@@ -269,9 +270,67 @@ describe("API route handlers", () => {
       );
       expect(empRes.status).toBe(403);
     });
+
+    it("omits pending employees from roster in past cycles", async () => {
+      mockGetUser.mockResolvedValue({ data: { user: { id: MANAGER_ID } }, error: null });
+
+      let call = 0;
+      mockUserFrom.mockImplementation((table: string) => {
+        call++;
+        if (table === "profiles" && call === 1) {
+          return makeQueryChain({
+            data: { id: MANAGER_ID, display_name: "Ananya Verma", role: "manager" },
+            error: null,
+          });
+        }
+        if (table === "profiles") {
+          return makeQueryChain({
+            data: [
+              { id: "emp-z", display_name: "Zoya Khan" },
+              { id: "emp-b", display_name: "Priya Nair" },
+              { id: "emp-a", display_name: "Aarav Mehta" },
+            ],
+            error: null,
+          });
+        }
+        if (table === "reviews" && call === 3) {
+          return makeQueryChain({
+            data: [{ employee_id: "emp-a" }],
+            error: null,
+          });
+        }
+        return makeQueryChain({
+          data: { review_month: "2026-10-01" },
+          error: null,
+        });
+      });
+
+      const res = await managerDashboardGet(
+        new Request("http://localhost:3000/api/manager/dashboard?month=2026-11", {
+          headers: { cookie: "crystal_session=acc_mgr" },
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        currentMonth: "2026-12",
+        selectedMonth: "2026-11",
+        availableMonths: ["2026-12", "2026-11", "2026-10"],
+        total: 3,
+        submitted: 1,
+        remaining: 2,
+        roster: [
+          {
+            employeeId: "emp-a",
+            employeeName: "Aarav Mehta",
+            status: "submitted",
+            action: "view",
+          },
+        ],
+      });
+    });
   });
 
-  describe("GET & POST /api/manager/employees/[employeeId]/reviews/[month]", () => {
+  describe("GET, POST & PUT /api/manager/employees/[employeeId]/reviews/[month]", () => {
     const context = (employeeId = EMPLOYEE_ID, month = "2026-12") => ({
       params: Promise.resolve({ employeeId, month }),
     });
@@ -323,12 +382,116 @@ describe("API route handlers", () => {
         month: "2026-12",
         status: "pending",
         canSubmit: true,
+        canEdit: false,
         previousReview: {
           month: "2026-11",
           scores: { outputQuality: 4, attendance: 5, teamwork: 3 },
           feedback: "Share drafts earlier.",
           submittedAt: "2026-11-25T09:30:00.000Z",
         },
+      });
+    });
+
+    it("returns canEdit: true for current-cycle submitted review and canEdit: false for past cycle", async () => {
+      mockGetUser.mockResolvedValue({ data: { user: { id: MANAGER_ID } }, error: null });
+
+      let call = 0;
+      mockUserFrom.mockImplementation(() => {
+        call++;
+        if (call === 1) {
+          return makeQueryChain({
+            data: { id: MANAGER_ID, display_name: "Ananya Verma", role: "manager" },
+            error: null,
+          });
+        }
+        if (call === 2) {
+          return makeQueryChain({
+            data: { id: EMPLOYEE_ID, display_name: "Priya Nair" },
+            error: null,
+          });
+        }
+        if (call === 3) {
+          return makeQueryChain({
+            data: {
+              review_month: "2026-12-01",
+              output_quality: 4,
+              attendance: 5,
+              teamwork: 4,
+              feedback: "Current submitted.",
+              submitted_at: "2026-12-08T10:00:00Z",
+            },
+            error: null,
+          });
+        }
+        return makeQueryChain({
+          data: {
+            review_month: "2026-11-01",
+            output_quality: 4,
+            attendance: 4,
+            teamwork: 3,
+            feedback: "Prior month note.",
+            submitted_at: "2026-11-25T09:30:00Z",
+          },
+          error: null,
+        });
+      });
+
+      const currentRes = await reviewContextGet(
+        new Request(
+          `http://localhost:3000/api/manager/employees/${EMPLOYEE_ID}/reviews/2026-12`,
+          { headers: { cookie: "crystal_session=acc_mgr" } }
+        ),
+        context(EMPLOYEE_ID, "2026-12")
+      );
+      expect(currentRes.status).toBe(200);
+      expect(await currentRes.json()).toMatchObject({
+        status: "submitted",
+        canSubmit: false,
+        canEdit: true,
+        review: { month: "2026-12", feedback: "Current submitted." },
+        previousReview: { month: "2026-11", feedback: "Prior month note." },
+      });
+
+      let call2 = 0;
+      mockUserFrom.mockImplementation(() => {
+        call2++;
+        if (call2 === 1) {
+          return makeQueryChain({
+            data: { id: MANAGER_ID, display_name: "Ananya Verma", role: "manager" },
+            error: null,
+          });
+        }
+        if (call2 === 2) {
+          return makeQueryChain({
+            data: { id: EMPLOYEE_ID, display_name: "Priya Nair" },
+            error: null,
+          });
+        }
+        return makeQueryChain({
+          data: {
+            review_month: "2026-11-01",
+            output_quality: 4,
+            attendance: 4,
+            teamwork: 3,
+            feedback: "Past submitted.",
+            submitted_at: "2026-11-25T09:30:00Z",
+          },
+          error: null,
+        });
+      });
+
+      const pastRes = await reviewContextGet(
+        new Request(
+          `http://localhost:3000/api/manager/employees/${EMPLOYEE_ID}/reviews/2026-11`,
+          { headers: { cookie: "crystal_session=acc_mgr" } }
+        ),
+        context(EMPLOYEE_ID, "2026-11")
+      );
+      expect(pastRes.status).toBe(200);
+      expect(await pastRes.json()).toMatchObject({
+        status: "submitted",
+        canSubmit: false,
+        canEdit: false,
       });
     });
 
@@ -511,6 +674,130 @@ describe("API route handlers", () => {
           feedback: "Enter written feedback.",
         },
       });
+    });
+
+    it("updates a current-cycle submitted review with PUT (200) and rejects past cycles (409 CYCLE_CLOSED)", async () => {
+      mockGetUser.mockResolvedValue({ data: { user: { id: MANAGER_ID } }, error: null });
+
+      let call = 0;
+      mockUserFrom.mockImplementation(() => {
+        call++;
+        if (call === 1) {
+          return makeQueryChain({
+            data: { id: MANAGER_ID, display_name: "Ananya Verma", role: "manager" },
+            error: null,
+          });
+        }
+        if (call === 2) {
+          return makeQueryChain({ data: { id: EMPLOYEE_ID }, error: null });
+        }
+        return makeQueryChain({
+          data: {
+            review_month: "2026-12-01",
+            output_quality: 5,
+            attendance: 5,
+            teamwork: 5,
+            feedback: "Updated feedback after check-in.",
+            submitted_at: "2026-12-09T12:00:00Z",
+          },
+          error: null,
+        });
+      });
+
+      const okRes = await updateReviewPut(
+        new Request(
+          `http://localhost:3000/api/manager/employees/${EMPLOYEE_ID}/reviews/2026-12`,
+          {
+            method: "PUT",
+            headers: {
+              origin: "http://localhost:3000",
+              cookie: "crystal_session=acc_mgr",
+            },
+            body: JSON.stringify({
+              scores: { outputQuality: 5, attendance: 5, teamwork: 5 },
+              feedback: "Updated feedback after check-in.",
+            }),
+          }
+        ),
+        context(EMPLOYEE_ID, "2026-12")
+      );
+      expect(okRes.status).toBe(200);
+      expect(okRes.headers.get("cache-control")).toBe("no-store");
+      expect(await okRes.json()).toEqual({
+        month: "2026-12",
+        scores: { outputQuality: 5, attendance: 5, teamwork: 5 },
+        feedback: "Updated feedback after check-in.",
+        submittedAt: "2026-12-09T12:00:00.000Z",
+      });
+
+      // Past cycle PUT -> 409 CYCLE_CLOSED
+      let call2 = 0;
+      mockUserFrom.mockImplementation(() => {
+        call2++;
+        if (call2 === 1) {
+          return makeQueryChain({
+            data: { id: MANAGER_ID, display_name: "Ananya Verma", role: "manager" },
+            error: null,
+          });
+        }
+        return makeQueryChain({ data: { id: EMPLOYEE_ID }, error: null });
+      });
+
+      const closedRes = await updateReviewPut(
+        new Request(
+          `http://localhost:3000/api/manager/employees/${EMPLOYEE_ID}/reviews/2026-11`,
+          {
+            method: "PUT",
+            headers: {
+              origin: "http://localhost:3000",
+              cookie: "crystal_session=acc_mgr",
+            },
+            body: JSON.stringify({
+              scores: { outputQuality: 5, attendance: 5, teamwork: 5 },
+              feedback: "Cannot edit past month.",
+            }),
+          }
+        ),
+        context(EMPLOYEE_ID, "2026-11")
+      );
+      expect(closedRes.status).toBe(409);
+      expect(await closedRes.json()).toMatchObject({ code: "CYCLE_CLOSED" });
+
+      // Non-existent review PUT -> 404 REVIEW_NOT_FOUND
+      let call3 = 0;
+      mockUserFrom.mockImplementation(() => {
+        call3++;
+        if (call3 === 1) {
+          return makeQueryChain({
+            data: { id: MANAGER_ID, display_name: "Ananya Verma", role: "manager" },
+            error: null,
+          });
+        }
+        if (call3 === 2) {
+          return makeQueryChain({ data: { id: EMPLOYEE_ID }, error: null });
+        }
+        return makeQueryChain({ data: null, error: null });
+      });
+
+      const missingRes = await updateReviewPut(
+        new Request(
+          `http://localhost:3000/api/manager/employees/${EMPLOYEE_ID}/reviews/2026-12`,
+          {
+            method: "PUT",
+            headers: {
+              origin: "http://localhost:3000",
+              cookie: "crystal_session=acc_mgr",
+            },
+            body: JSON.stringify({
+              scores: { outputQuality: 5, attendance: 5, teamwork: 5 },
+              feedback: "No review yet.",
+            }),
+          }
+        ),
+        context(EMPLOYEE_ID, "2026-12")
+      );
+      expect(missingRes.status).toBe(404);
+      expect(await missingRes.json()).toMatchObject({ code: "REVIEW_NOT_FOUND" });
     });
   });
 

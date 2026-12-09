@@ -81,6 +81,19 @@ export function employeeNotFound(
   );
 }
 
+export function reviewNotFound(
+  extraHeaders?: HeadersInit
+): NextResponse<ApiErrorBody> {
+  return jsonNoStore(
+    {
+      code: "REVIEW_NOT_FOUND",
+      message: "No submitted review exists for this employee and month.",
+    },
+    404,
+    extraHeaders
+  );
+}
+
 export function duplicateReview(
   review: Review,
   extraHeaders?: HeadersInit

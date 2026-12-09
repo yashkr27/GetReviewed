@@ -68,15 +68,17 @@ export async function GET(request: Request) {
 
   const isCurrentCycle = selectedMonth === currentMonth;
 
-  const roster: RosterEntry[] = employees.map((emp) => {
-    const isSubmitted = submittedIds.has(emp.id);
-    return {
-      employeeId: emp.id,
-      employeeName: emp.display_name,
-      status: isSubmitted ? "submitted" : "pending",
-      action: isSubmitted ? "view" : isCurrentCycle ? "review" : "none",
-    };
-  });
+  const roster: RosterEntry[] = employees
+    .filter((emp) => isCurrentCycle || submittedIds.has(emp.id))
+    .map((emp) => {
+      const isSubmitted = submittedIds.has(emp.id);
+      return {
+        employeeId: emp.id,
+        employeeName: emp.display_name,
+        status: isSubmitted ? "submitted" : "pending",
+        action: isSubmitted ? "view" : "review",
+      };
+    });
 
   roster.sort((a, b) => {
     const statusDiff =
@@ -88,7 +90,7 @@ export async function GET(request: Request) {
   });
 
   const total = employees.length;
-  const submitted = roster.filter((entry) => entry.status === "submitted").length;
+  const submitted = employees.filter((emp) => submittedIds.has(emp.id)).length;
   const remaining = total - submitted;
 
   const dashboard: ManagerDashboard = {

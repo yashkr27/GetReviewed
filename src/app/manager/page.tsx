@@ -50,6 +50,25 @@ function ScoresReadOnly({ review }: { review: Review }) {
   );
 }
 
+function validateDraft(draft: DraftState): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!draft.outputQuality) {
+    errors["scores.outputQuality"] = "Choose a whole number from 1 to 5.";
+  }
+  if (!draft.attendance) {
+    errors["scores.attendance"] = "Choose a whole number from 1 to 5.";
+  }
+  if (!draft.teamwork) {
+    errors["scores.teamwork"] = "Choose a whole number from 1 to 5.";
+  }
+  if (!/\S/.test(draft.feedback)) {
+    errors.feedback = "Enter written feedback.";
+  } else if (draft.feedback.length > 500) {
+    errors.feedback = "Keep written feedback within 500 characters.";
+  }
+  return errors;
+}
+
 export default function ManagerDashboardPage() {
   const router = useRouter();
   const [displayName, setDisplayName] = useState<string>("Ananya Verma");
@@ -66,6 +85,9 @@ export default function ManagerDashboardPage() {
   const [contextError, setContextError] = useState<string | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, DraftState>>({});
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState<DraftState | null>(null);
+
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitBanner, setSubmitBanner] = useState<{
     kind: "success" | "warning" | "error";
@@ -126,6 +148,9 @@ export default function ManagerDashboardPage() {
           }
           return body.roster[0]?.employeeId ?? null;
         });
+        if (body.roster.length === 0) {
+          setContext(null);
+        }
         return body;
       } catch {
         setDashboardError("Could not reach the server. Check your connection and retry.");
@@ -193,11 +218,15 @@ export default function ManagerDashboardPage() {
     }
   }, [dashboard, selectedEmployeeId, loadReviewContext]);
 
+  const isReadOnlyPastCycle = Boolean(
+    dashboard && dashboard.selectedMonth !== dashboard.currentMonth
+  );
+
   const filteredRoster = useMemo(() => {
     if (!dashboard) return [];
-    if (filterMode === "all") return dashboard.roster;
+    if (isReadOnlyPastCycle || filterMode === "all") return dashboard.roster;
     return dashboard.roster.filter((row) => row.status === filterMode);
-  }, [dashboard, filterMode]);
+  }, [dashboard, filterMode, isReadOnlyPastCycle]);
 
   const activeDraftKey =
     dashboard && selectedEmployeeId
@@ -219,8 +248,17 @@ export default function ManagerDashboardPage() {
     }));
   }
 
+  function updateEditDraft(patch: Partial<DraftState>) {
+    setEditDraft((prev) => ({
+      ...(prev ?? EMPTY_DRAFT),
+      ...patch,
+    }));
+  }
+
   function selectEmployee(entry: RosterEntry) {
     setSelectedEmployeeId(entry.employeeId);
+    setIsEditing(false);
+    setEditDraft(null);
     setFieldErrors({});
     setSubmitBanner(null);
     requestAnimationFrame(() => {
@@ -229,32 +267,40 @@ export default function ManagerDashboardPage() {
   }
 
   function handleMonthChange(nextMonth: string) {
+    setFilterMode("all");
+    setIsEditing(false);
+    setEditDraft(null);
     setFieldErrors({});
     setSubmitBanner(null);
     setContext(null);
     void loadDashboard(nextMonth);
   }
 
+  function startEditing() {
+    if (!context?.review || !context.canEdit) return;
+    setEditDraft({
+      outputQuality: context.review.scores.outputQuality,
+      attendance: context.review.scores.attendance,
+      teamwork: context.review.scores.teamwork,
+      feedback: context.review.feedback,
+    });
+    setFieldErrors({});
+    setSubmitBanner(null);
+    setIsEditing(true);
+  }
+
+  function cancelEditing() {
+    setIsEditing(false);
+    setEditDraft(null);
+    setFieldErrors({});
+    setSubmitBanner(null);
+  }
+
   async function handleSubmitReview(event: FormEvent) {
     event.preventDefault();
     if (!dashboard || !context || !context.canSubmit || submitting) return;
 
-    const nextFieldErrors: Record<string, string> = {};
-    if (!activeDraft.outputQuality) {
-      nextFieldErrors["scores.outputQuality"] = "Choose a whole number from 1 to 5.";
-    }
-    if (!activeDraft.attendance) {
-      nextFieldErrors["scores.attendance"] = "Choose a whole number from 1 to 5.";
-    }
-    if (!activeDraft.teamwork) {
-      nextFieldErrors["scores.teamwork"] = "Choose a whole number from 1 to 5.";
-    }
-    if (!/\S/.test(activeDraft.feedback)) {
-      nextFieldErrors.feedback = "Enter written feedback.";
-    } else if (activeDraft.feedback.length > 500) {
-      nextFieldErrors.feedback = "Keep written feedback within 500 characters.";
-    }
-
+    const nextFieldErrors = validateDraft(activeDraft);
     if (Object.keys(nextFieldErrors).length > 0) {
       setFieldErrors(nextFieldErrors);
       setSubmitBanner({
@@ -304,6 +350,7 @@ export default function ManagerDashboardPage() {
           ...context,
           status: "submitted",
           canSubmit: false,
+          canEdit: context.month === dashboard.currentMonth,
           review: savedReview,
         });
         const refreshed = await loadDashboard(dashboard.selectedMonth);
@@ -325,6 +372,7 @@ export default function ManagerDashboardPage() {
           ...context,
           status: "submitted",
           canSubmit: false,
+          canEdit: context.month === dashboard.currentMonth,
           review: existingReview,
         });
         await loadDashboard(dashboard.selectedMonth);
@@ -342,6 +390,7 @@ export default function ManagerDashboardPage() {
         setContext({
           ...context,
           canSubmit: false,
+          canEdit: false,
         });
         await loadDashboard();
         setSubmitBanner({
@@ -383,6 +432,117 @@ export default function ManagerDashboardPage() {
     }
   }
 
+  async function handleUpdateReview(event: FormEvent) {
+    event.preventDefault();
+    if (!dashboard || !context || !context.canEdit || !editDraft || submitting) return;
+
+    const nextFieldErrors = validateDraft(editDraft);
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setSubmitBanner({
+        kind: "error",
+        title: "Check your scores and feedback",
+        message: "Select all three whole-number scores and add written feedback before saving.",
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    setFieldErrors({});
+    setSubmitBanner(null);
+
+    try {
+      const response = await fetch(
+        `/api/manager/employees/${encodeURIComponent(context.employeeId)}/reviews/${encodeURIComponent(context.month)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            scores: {
+              outputQuality: editDraft.outputQuality,
+              attendance: editDraft.attendance,
+              teamwork: editDraft.teamwork,
+            },
+            feedback: editDraft.feedback,
+          }),
+        }
+      );
+
+      if (response.status === 401) {
+        router.replace("/sign-in");
+        return;
+      }
+      if (response.status === 403) {
+        router.replace("/employee");
+        return;
+      }
+
+      const body = await response.json().catch(() => null);
+
+      if (response.status === 200 && body) {
+        const updatedReview = body as Review;
+        setContext({
+          ...context,
+          review: updatedReview,
+        });
+        setIsEditing(false);
+        setEditDraft(null);
+        setSubmitBanner({
+          kind: "success",
+          title: "Review updated",
+          message: `Updated for ${context.employeeName}. They will see the changes on their next fetch.`,
+        });
+        return;
+      }
+
+      if (response.status === 409 && body?.code === "CYCLE_CLOSED") {
+        setIsEditing(false);
+        setEditDraft(null);
+        setContext({
+          ...context,
+          canEdit: false,
+        });
+        await loadDashboard();
+        setSubmitBanner({
+          kind: "warning",
+          title: "Cycle closed",
+          message:
+            body.message ??
+            "This review month has closed. Past reviews are read-only.",
+        });
+        return;
+      }
+
+      if (response.status === 422 && body?.fields) {
+        setFieldErrors(body.fields as Record<string, string>);
+        setSubmitBanner({
+          kind: "error",
+          title: "Check your scores and feedback",
+          message: body.message ?? "Fix the highlighted fields and try again.",
+        });
+        return;
+      }
+
+      setSubmitBanner({
+        kind: "error",
+        title: "Could not save changes",
+        message:
+          body?.message ??
+          "Your edited scores and feedback were kept. Try saving again.",
+      });
+    } catch {
+      setSubmitBanner({
+        kind: "error",
+        title: "Network error while saving",
+        message:
+          "Your edited scores and feedback are preserved below. Try saving again.",
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   function handleReviewNext() {
     if (!dashboard) return;
     const nextPending = dashboard.roster.find(
@@ -397,13 +557,10 @@ export default function ManagerDashboardPage() {
     dashboard && dashboard.total > 0 ? dashboard.submitted / dashboard.total : 0;
   const hasNextPending = Boolean(
     dashboard &&
-      dashboard.selectedMonth === dashboard.currentMonth &&
+      !isReadOnlyPastCycle &&
       dashboard.roster.some(
         (entry) => entry.status === "pending" && entry.action === "review"
       )
-  );
-  const isReadOnlyPastCycle = Boolean(
-    dashboard && dashboard.selectedMonth !== dashboard.currentMonth
   );
 
   return (
@@ -483,21 +640,27 @@ export default function ManagerDashboardPage() {
             <aside className="panel">
               <div className="panel-head">
                 <div>
-                  <h2 className="section-title">Team queue</h2>
+                  <h2 className="section-title">
+                    {isReadOnlyPastCycle ? "Submitted reviews" : "Team queue"}
+                  </h2>
                   <div className="progress-summary">
                     <span>
                       {dashboard.submitted} of {dashboard.total} submitted
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      className="inline-filter-link"
-                      onClick={() => setFilterMode("pending")}
-                      aria-pressed={filterMode === "pending"}
-                      title="Filter queue to pending employees"
-                    >
-                      {dashboard.remaining} remaining
-                    </button>
+                    {!isReadOnlyPastCycle && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          className="inline-filter-link"
+                          onClick={() => setFilterMode("pending")}
+                          aria-pressed={filterMode === "pending"}
+                          title="Filter queue to pending employees"
+                        >
+                          {dashboard.remaining} remaining
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -522,29 +685,33 @@ export default function ManagerDashboardPage() {
                 </div>
               )}
 
-              <div className="segment" role="group" aria-label="Filter roster">
-                {(
-                  [
-                    { id: "all", label: `All (${dashboard.total})` },
-                    { id: "pending", label: `Pending (${dashboard.remaining})` },
-                    { id: "submitted", label: `Submitted (${dashboard.submitted})` },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    aria-pressed={filterMode === tab.id}
-                    onClick={() => setFilterMode(tab.id)}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+              {!isReadOnlyPastCycle && (
+                <div className="segment" role="group" aria-label="Filter roster">
+                  {(
+                    [
+                      { id: "all", label: `All (${dashboard.total})` },
+                      { id: "pending", label: `Pending (${dashboard.remaining})` },
+                      { id: "submitted", label: `Submitted (${dashboard.submitted})` },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-pressed={filterMode === tab.id}
+                      onClick={() => setFilterMode(tab.id)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <ul className="roster-list" aria-label="Team roster">
                 {filteredRoster.length === 0 ? (
                   <li className="roster-item small muted" style={{ padding: "12px 4px" }}>
-                    No {filterMode} employees in {formatMonthLong(dashboard.selectedMonth)}.
+                    {isReadOnlyPastCycle
+                      ? `No reviews were submitted in ${formatMonthLong(dashboard.selectedMonth)}.`
+                      : `No ${filterMode} employees in ${formatMonthLong(dashboard.selectedMonth)}.`}
                   </li>
                 ) : (
                   filteredRoster.map((entry) => {
@@ -573,11 +740,7 @@ export default function ManagerDashboardPage() {
                                 entry.action === "none" ? "muted-action" : ""
                               }`}
                             >
-                              {entry.action === "review"
-                                ? "Review"
-                                : entry.action === "view"
-                                  ? "View"
-                                  : "Closed"}
+                              {entry.action === "review" ? "Review" : "View"}
                             </span>
                           </span>
                         </button>
@@ -589,6 +752,17 @@ export default function ManagerDashboardPage() {
             </aside>
 
             <section className="panel" aria-label="Review panel">
+              {isReadOnlyPastCycle && dashboard.roster.length === 0 && !contextLoading && (
+                <div className="context-box" style={{ marginTop: 0 }}>
+                  <p className="context-title">
+                    {formatMonthLong(dashboard.selectedMonth)}
+                  </p>
+                  <p className="small muted" style={{ margin: 0 }}>
+                    No reviews were submitted during this cycle.
+                  </p>
+                </div>
+              )}
+
               {contextLoading && (
                 <div>
                   <div className="skeleton" style={{ width: "45%", height: 24, marginBottom: 14 }} />
@@ -630,7 +804,7 @@ export default function ManagerDashboardPage() {
                       </h2>
                       <p className="caption" style={{ margin: "2px 0 0" }}>
                         {formatMonthLong(context.month)}
-                        {context.canSubmit ? "" : " · Read-only"}
+                        {!context.canSubmit && !context.canEdit ? " · Read-only" : ""}
                       </p>
                     </div>
                     <span
@@ -661,7 +835,7 @@ export default function ManagerDashboardPage() {
                     </div>
                   )}
 
-                  {context.status === "submitted" && context.review && (
+                  {context.status === "submitted" && context.review && !isEditing && (
                     <div style={{ marginTop: 16 }}>
                       <ScoresReadOnly review={context.review} />
                       <p className="caption" style={{ margin: "14px 0 4px" }}>
@@ -672,18 +846,139 @@ export default function ManagerDashboardPage() {
                         {context.review.feedback}
                       </blockquote>
 
-                      {hasNextPending && (
+                      {(context.canEdit || hasNextPending) && (
                         <div className="actions-row">
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={handleReviewNext}
-                          >
-                            Review next
-                          </button>
+                          {hasNextPending && (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={handleReviewNext}
+                            >
+                              Review next
+                            </button>
+                          )}
+                          {context.canEdit && (
+                            <button
+                              type="button"
+                              className={hasNextPending ? "btn btn-secondary" : "btn"}
+                              onClick={startEditing}
+                            >
+                              Edit review
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {context.status === "submitted" && context.canEdit && isEditing && editDraft && (
+                    <>
+                      <div className="context-box">
+                        <p className="context-title">Previous review</p>
+                        {context.previousReview ? (
+                          <>
+                            <p className="small" style={{ margin: "0 0 6px" }}>
+                              <strong>{formatMonthLong(context.previousReview.month)}</strong>
+                            </p>
+                            <ScoresReadOnly review={context.previousReview} />
+                            <p className="small" style={{ margin: "10px 0 0" }}>
+                              {context.previousReview.feedback}
+                            </p>
+                          </>
+                        ) : (
+                          <p className="small muted" style={{ margin: 0 }}>
+                            No prior review.
+                          </p>
+                        )}
+                      </div>
+
+                      <form onSubmit={handleUpdateReview} noValidate>
+                        <div className="score-fieldsets">
+                          {SCORE_DIMENSIONS.map((dim) => (
+                            <ScorePicker
+                              key={`edit-${context.employeeId}-${context.month}-${dim.key}`}
+                              idPrefix={`edit-score-${dim.key}`}
+                              label={dim.label}
+                              description={dim.description}
+                              value={editDraft[dim.key]}
+                              disabled={submitting}
+                              error={fieldErrors[`scores.${dim.key}`]}
+                              onChange={(val) => {
+                                updateEditDraft({ [dim.key]: val });
+                                if (fieldErrors[`scores.${dim.key}`]) {
+                                  setFieldErrors((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy[`scores.${dim.key}`];
+                                    return copy;
+                                  });
+                                }
+                              }}
+                            />
+                          ))}
+                        </div>
+
+                        <div>
+                          <div className="label-row">
+                            <label htmlFor="editReviewFeedback" style={{ fontWeight: 600 }}>
+                              Written feedback
+                            </label>
+                            <span
+                              className={`char-count ${
+                                editDraft.feedback.length > 500 ? "over" : ""
+                              }`}
+                            >
+                              {editDraft.feedback.length} / 500
+                            </span>
+                          </div>
+                          <p className="caption" style={{ margin: "0 0 8px" }}>
+                            What did you observe? What should they keep doing or
+                            change?
+                          </p>
+                          <textarea
+                            id="editReviewFeedback"
+                            className="textarea-control"
+                            maxLength={500}
+                            required
+                            disabled={submitting}
+                            value={editDraft.feedback}
+                            placeholder="Describe specific examples from this month..."
+                            onChange={(e) => {
+                              updateEditDraft({ feedback: e.target.value });
+                              if (fieldErrors.feedback) {
+                                setFieldErrors((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy.feedback;
+                                  return copy;
+                                });
+                              }
+                            }}
+                          />
+                          {fieldErrors.feedback && (
+                            <p className="field-error" role="alert">
+                              {fieldErrors.feedback}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="actions-row">
+                          <button
+                            type="submit"
+                            className="btn"
+                            disabled={submitting}
+                          >
+                            {submitting ? "Saving changes..." : "Save changes"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={submitting}
+                            onClick={cancelEditing}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    </>
                   )}
 
                   {context.status === "pending" && (

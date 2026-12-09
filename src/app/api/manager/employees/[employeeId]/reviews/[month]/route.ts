@@ -7,6 +7,7 @@ import {
   forbidden,
   jsonNoStore,
   parseJsonBody,
+  reviewNotFound,
   unavailable,
   validationError,
   verifyPostOrigin,
@@ -68,14 +69,37 @@ export async function GET(request: Request, context: RouteContext) {
     return unavailable(undefined, auth.cookieHeaders ?? undefined);
   }
 
+  const isCurrentCycle = month === currentMonth;
+
   if (reviewRow) {
+    let previousReview;
+    if (isCurrentCycle) {
+      const { data: prevRow, error: prevError } = await auth.supabase
+        .from("reviews")
+        .select(REVIEW_COLUMNS)
+        .eq("employee_id", employeeId)
+        .lt("review_month", monthDate)
+        .order("review_month", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (prevError) {
+        return unavailable(undefined, auth.cookieHeaders ?? undefined);
+      }
+      if (prevRow) {
+        previousReview = toApiReview(prevRow as ReviewRow);
+      }
+    }
+
     const responseBody: ReviewContext = {
       employeeId: employee.id,
       employeeName: employee.display_name,
       month,
       status: "submitted",
       canSubmit: false,
+      canEdit: isCurrentCycle,
       review: toApiReview(reviewRow as ReviewRow),
+      ...(previousReview ? { previousReview } : {}),
     };
     return jsonNoStore(responseBody, 200, auth.cookieHeaders ?? undefined);
   }
@@ -98,7 +122,8 @@ export async function GET(request: Request, context: RouteContext) {
     employeeName: employee.display_name,
     month,
     status: "pending",
-    canSubmit: month === currentMonth,
+    canSubmit: isCurrentCycle,
+    canEdit: false,
     ...(previousRow ? { previousReview: toApiReview(previousRow as ReviewRow) } : {}),
   };
 
@@ -241,6 +266,94 @@ export async function POST(request: Request, context: RouteContext) {
   return jsonNoStore(
     toApiReview(insertedRow as ReviewRow),
     201,
+    auth.cookieHeaders ?? undefined
+  );
+}
+
+export async function PUT(request: Request, context: RouteContext) {
+  if (!verifyPostOrigin(request)) {
+    return forbidden();
+  }
+
+  const auth = await authenticateRequest(request, "manager");
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  const { employeeId, month } = await context.params;
+  const currentMonth = getCurrentKolkataMonth();
+
+  if (!isValidUuid(employeeId) || !isValidReviewMonth(month) || month > currentMonth) {
+    return badRequest(undefined, auth.cookieHeaders ?? undefined);
+  }
+
+  const parsedBody = await parseJsonBody(request);
+  if (!parsedBody.ok) {
+    return badRequest(undefined, auth.cookieHeaders ?? undefined);
+  }
+
+  const validated = validateSubmitReviewBody(parsedBody.data);
+  if (!validated.ok) {
+    if (validated.kind === "bad_request") {
+      return badRequest(undefined, auth.cookieHeaders ?? undefined);
+    }
+    return validationError(validated.fields, auth.cookieHeaders ?? undefined);
+  }
+
+  const { data: employee, error: empError } = await auth.supabase
+    .from("profiles")
+    .select("id")
+    .eq("id", employeeId)
+    .eq("role", "employee")
+    .eq("manager_id", auth.profile.id)
+    .maybeSingle();
+
+  if (empError) {
+    return unavailable(undefined, auth.cookieHeaders ?? undefined);
+  }
+
+  if (!employee) {
+    return employeeNotFound(auth.cookieHeaders ?? undefined);
+  }
+
+  if (month < currentMonth) {
+    return closedCycle(auth.cookieHeaders ?? undefined);
+  }
+
+  const monthDate = toMonthStartDate(month);
+  const { data: updatedRow, error: updateError } = await auth.supabase
+    .from("reviews")
+    .update({
+      output_quality: validated.scores.outputQuality,
+      attendance: validated.scores.attendance,
+      teamwork: validated.scores.teamwork,
+      feedback: validated.feedback,
+    })
+    .eq("employee_id", employeeId)
+    .eq("review_month", monthDate)
+    .select(REVIEW_COLUMNS)
+    .maybeSingle();
+
+  if (updateError) {
+    if (updateError.code === "42501") {
+      if (getCurrentKolkataMonth() !== month) {
+        return closedCycle(auth.cookieHeaders ?? undefined);
+      }
+      return forbidden(undefined, auth.cookieHeaders ?? undefined);
+    }
+    return unavailable(undefined, auth.cookieHeaders ?? undefined);
+  }
+
+  if (!updatedRow) {
+    if (getCurrentKolkataMonth() !== month) {
+      return closedCycle(auth.cookieHeaders ?? undefined);
+    }
+    return reviewNotFound(auth.cookieHeaders ?? undefined);
+  }
+
+  return jsonNoStore(
+    toApiReview(updatedRow as ReviewRow),
+    200,
     auth.cookieHeaders ?? undefined
   );
 }
