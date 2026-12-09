@@ -40,7 +40,7 @@ export async function GET(request: Request) {
         .eq("manager_id", auth.profile.id),
       auth.supabase
         .from("reviews")
-        .select("employee_id")
+        .select("employee_id, submitted_at")
         .eq("review_month", selectedMonthDate),
       auth.supabase
         .from("reviews")
@@ -59,9 +59,14 @@ export async function GET(request: Request) {
   }
 
   const employees = employeesResult.data ?? [];
-  const submittedIds = new Set(
-    (selectedReviewsResult.data ?? []).map((row) => row.employee_id)
-  );
+  const submittedAtByEmployee = new Map<string, number>();
+  for (const row of selectedReviewsResult.data ?? []) {
+    const parsed = row.submitted_at ? Date.parse(row.submitted_at) : 0;
+    submittedAtByEmployee.set(
+      row.employee_id,
+      Number.isFinite(parsed) ? parsed : 0
+    );
+  }
   const earliestMonth = earliestReviewResult.data?.review_month
     ? fromMonthStartDate(earliestReviewResult.data.review_month)
     : null;
@@ -69,9 +74,9 @@ export async function GET(request: Request) {
   const isCurrentCycle = selectedMonth === currentMonth;
 
   const roster: RosterEntry[] = employees
-    .filter((emp) => isCurrentCycle || submittedIds.has(emp.id))
+    .filter((emp) => isCurrentCycle || submittedAtByEmployee.has(emp.id))
     .map((emp) => {
-      const isSubmitted = submittedIds.has(emp.id);
+      const isSubmitted = submittedAtByEmployee.has(emp.id);
       return {
         employeeId: emp.id,
         employeeName: emp.display_name,
@@ -81,16 +86,24 @@ export async function GET(request: Request) {
     });
 
   roster.sort((a, b) => {
-    const statusDiff =
-      (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1);
-    if (statusDiff !== 0) return statusDiff;
+    const timeA = submittedAtByEmployee.get(a.employeeId);
+    const timeB = submittedAtByEmployee.get(b.employeeId);
+    if (timeA !== undefined && timeB !== undefined) {
+      if (timeB !== timeA) return timeB - timeA;
+    } else if (timeA !== undefined) {
+      return -1;
+    } else if (timeB !== undefined) {
+      return 1;
+    }
     return a.employeeName.localeCompare(b.employeeName, "en", {
       sensitivity: "base",
     });
   });
 
   const total = employees.length;
-  const submitted = employees.filter((emp) => submittedIds.has(emp.id)).length;
+  const submitted = employees.filter((emp) =>
+    submittedAtByEmployee.has(emp.id)
+  ).length;
   const remaining = total - submitted;
 
   const dashboard: ManagerDashboard = {

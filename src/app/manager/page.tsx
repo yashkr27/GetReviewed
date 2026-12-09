@@ -516,6 +516,7 @@ export default function ManagerDashboardPage() {
         });
         setIsEditing(false);
         setEditDraft(null);
+        await loadDashboard(dashboard.selectedMonth);
         setSubmitBanner({
           kind: "success",
           title: "Review updated",

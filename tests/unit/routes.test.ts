@@ -170,7 +170,7 @@ describe("API route handlers", () => {
   });
 
   describe("GET /api/manager/dashboard", () => {
-    it("returns sorted roster (pending first alphabetically, then submitted) and availableMonths", async () => {
+    it("sorts last-modified submitted reviews first (newest first), followed by pending alphabetically", async () => {
       mockGetUser.mockResolvedValue({ data: { user: { id: MANAGER_ID } }, error: null });
 
       let call = 0;
@@ -188,13 +188,17 @@ describe("API route handlers", () => {
               { id: "emp-z", display_name: "Zoya Khan" },
               { id: "emp-b", display_name: "Priya Nair" },
               { id: "emp-a", display_name: "Aarav Mehta" },
+              { id: "emp-c", display_name: "Meera Iyer" },
             ],
             error: null,
           });
         }
         if (table === "reviews" && call === 3) {
           return makeQueryChain({
-            data: [{ employee_id: "emp-a" }],
+            data: [
+              { employee_id: "emp-a", submitted_at: "2026-12-08T09:00:00Z" },
+              { employee_id: "emp-z", submitted_at: "2026-12-09T18:30:00Z" },
+            ],
             error: null,
           });
         }
@@ -214,27 +218,33 @@ describe("API route handlers", () => {
         currentMonth: "2026-12",
         selectedMonth: "2026-12",
         availableMonths: ["2026-12", "2026-11", "2026-10"],
-        total: 3,
-        submitted: 1,
+        total: 4,
+        submitted: 2,
         remaining: 2,
         roster: [
           {
-            employeeId: "emp-b",
-            employeeName: "Priya Nair",
-            status: "pending",
-            action: "review",
-          },
-          {
             employeeId: "emp-z",
             employeeName: "Zoya Khan",
-            status: "pending",
-            action: "review",
+            status: "submitted",
+            action: "view",
           },
           {
             employeeId: "emp-a",
             employeeName: "Aarav Mehta",
             status: "submitted",
             action: "view",
+          },
+          {
+            employeeId: "emp-c",
+            employeeName: "Meera Iyer",
+            status: "pending",
+            action: "review",
+          },
+          {
+            employeeId: "emp-b",
+            employeeName: "Priya Nair",
+            status: "pending",
+            action: "review",
           },
         ],
       });
