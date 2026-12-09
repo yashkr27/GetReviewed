@@ -467,17 +467,20 @@ describe("API route handlers", () => {
             error: null,
           });
         }
-        return makeQueryChain({
-          data: {
-            review_month: "2026-11-01",
-            output_quality: 4,
-            attendance: 4,
-            teamwork: 3,
-            feedback: "Past submitted.",
-            submitted_at: "2026-11-25T09:30:00Z",
-          },
-          error: null,
-        });
+        if (call2 === 3) {
+          return makeQueryChain({
+            data: {
+              review_month: "2026-11-01",
+              output_quality: 4,
+              attendance: 4,
+              teamwork: 3,
+              feedback: "Past submitted.",
+              submitted_at: "2026-11-25T09:30:00Z",
+            },
+            error: null,
+          });
+        }
+        return makeQueryChain({ data: null, error: null });
       });
 
       const pastRes = await reviewContextGet(
@@ -488,11 +491,13 @@ describe("API route handlers", () => {
         context(EMPLOYEE_ID, "2026-11")
       );
       expect(pastRes.status).toBe(200);
-      expect(await pastRes.json()).toMatchObject({
+      const pastBody = await pastRes.json();
+      expect(pastBody).toMatchObject({
         status: "submitted",
         canSubmit: false,
         canEdit: false,
       });
+      expect(pastBody.previousReview).toBeUndefined();
     });
 
     it("returns 201 on valid submission and 409 REVIEW_ALREADY_SUBMITTED on duplicate (even after rollover)", async () => {

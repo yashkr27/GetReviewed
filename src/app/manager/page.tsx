@@ -8,6 +8,7 @@ import {
   SCORE_DIMENSIONS,
   formatMonthLong,
   formatSubmittedTimestamp,
+  getPreviousMonth,
   getScoreLabel,
 } from "@/lib/format";
 import type {
@@ -46,6 +47,33 @@ function ScoresReadOnly({ review }: { review: Review }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function PreviousMonthBox({
+  month,
+  previousReview,
+}: {
+  month: string;
+  previousReview?: Review;
+}) {
+  const prevMonthLabel = formatMonthLong(getPreviousMonth(month));
+  return (
+    <div className="context-box">
+      <p className="context-title">Previous month · {prevMonthLabel}</p>
+      {previousReview ? (
+        <>
+          <ScoresReadOnly review={previousReview} />
+          <p className="small" style={{ margin: "10px 0 0" }}>
+            {previousReview.feedback}
+          </p>
+        </>
+      ) : (
+        <p className="small muted" style={{ margin: 0 }}>
+          No feedback in {prevMonthLabel}.
+        </p>
+      )}
     </div>
   );
 }
@@ -846,6 +874,11 @@ export default function ManagerDashboardPage() {
                         {context.review.feedback}
                       </blockquote>
 
+                      <PreviousMonthBox
+                        month={context.month}
+                        previousReview={context.previousReview}
+                      />
+
                       {(context.canEdit || hasNextPending) && (
                         <div className="actions-row">
                           {hasNextPending && (
@@ -873,24 +906,10 @@ export default function ManagerDashboardPage() {
 
                   {context.status === "submitted" && context.canEdit && isEditing && editDraft && (
                     <>
-                      <div className="context-box">
-                        <p className="context-title">Previous review</p>
-                        {context.previousReview ? (
-                          <>
-                            <p className="small" style={{ margin: "0 0 6px" }}>
-                              <strong>{formatMonthLong(context.previousReview.month)}</strong>
-                            </p>
-                            <ScoresReadOnly review={context.previousReview} />
-                            <p className="small" style={{ margin: "10px 0 0" }}>
-                              {context.previousReview.feedback}
-                            </p>
-                          </>
-                        ) : (
-                          <p className="small muted" style={{ margin: 0 }}>
-                            No prior review.
-                          </p>
-                        )}
-                      </div>
+                      <PreviousMonthBox
+                        month={context.month}
+                        previousReview={context.previousReview}
+                      />
 
                       <form onSubmit={handleUpdateReview} noValidate>
                         <div className="score-fieldsets">
@@ -983,24 +1002,10 @@ export default function ManagerDashboardPage() {
 
                   {context.status === "pending" && (
                     <>
-                      <div className="context-box">
-                        <p className="context-title">Previous review</p>
-                        {context.previousReview ? (
-                          <>
-                            <p className="small" style={{ margin: "0 0 6px" }}>
-                              <strong>{formatMonthLong(context.previousReview.month)}</strong>
-                            </p>
-                            <ScoresReadOnly review={context.previousReview} />
-                            <p className="small" style={{ margin: "10px 0 0" }}>
-                              {context.previousReview.feedback}
-                            </p>
-                          </>
-                        ) : (
-                          <p className="small muted" style={{ margin: 0 }}>
-                            No prior review.
-                          </p>
-                        )}
-                      </div>
+                      <PreviousMonthBox
+                        month={context.month}
+                        previousReview={context.previousReview}
+                      />
 
                       {!context.canSubmit ? (
                         <div className="banner warning" style={{ marginTop: 16 }}>

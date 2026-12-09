@@ -16,6 +16,7 @@ import { toApiReview } from "@/lib/supabase";
 import {
   getCurrentKolkataMonth,
   isValidReviewMonth,
+  shiftMonth,
   toMonthStartDate,
 } from "@/lib/time";
 import type { ReviewContext, ReviewRow } from "@/lib/types";
@@ -58,39 +59,34 @@ export async function GET(request: Request, context: RouteContext) {
   }
 
   const monthDate = toMonthStartDate(month);
-  const { data: reviewRow, error: reviewError } = await auth.supabase
-    .from("reviews")
-    .select(REVIEW_COLUMNS)
-    .eq("employee_id", employeeId)
-    .eq("review_month", monthDate)
-    .maybeSingle();
+  const previousMonthDate = toMonthStartDate(shiftMonth(month, -1));
 
-  if (reviewError) {
+  const [reviewResult, prevResult] = await Promise.all([
+    auth.supabase
+      .from("reviews")
+      .select(REVIEW_COLUMNS)
+      .eq("employee_id", employeeId)
+      .eq("review_month", monthDate)
+      .maybeSingle(),
+    auth.supabase
+      .from("reviews")
+      .select(REVIEW_COLUMNS)
+      .eq("employee_id", employeeId)
+      .eq("review_month", previousMonthDate)
+      .maybeSingle(),
+  ]);
+
+  if (reviewResult.error || prevResult.error) {
     return unavailable(undefined, auth.cookieHeaders ?? undefined);
   }
 
+  const reviewRow = reviewResult.data;
+  const previousReview = prevResult.data
+    ? toApiReview(prevResult.data as ReviewRow)
+    : undefined;
   const isCurrentCycle = month === currentMonth;
 
   if (reviewRow) {
-    let previousReview;
-    if (isCurrentCycle) {
-      const { data: prevRow, error: prevError } = await auth.supabase
-        .from("reviews")
-        .select(REVIEW_COLUMNS)
-        .eq("employee_id", employeeId)
-        .lt("review_month", monthDate)
-        .order("review_month", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (prevError) {
-        return unavailable(undefined, auth.cookieHeaders ?? undefined);
-      }
-      if (prevRow) {
-        previousReview = toApiReview(prevRow as ReviewRow);
-      }
-    }
-
     const responseBody: ReviewContext = {
       employeeId: employee.id,
       employeeName: employee.display_name,
@@ -104,19 +100,6 @@ export async function GET(request: Request, context: RouteContext) {
     return jsonNoStore(responseBody, 200, auth.cookieHeaders ?? undefined);
   }
 
-  const { data: previousRow, error: prevError } = await auth.supabase
-    .from("reviews")
-    .select(REVIEW_COLUMNS)
-    .eq("employee_id", employeeId)
-    .lt("review_month", monthDate)
-    .order("review_month", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (prevError) {
-    return unavailable(undefined, auth.cookieHeaders ?? undefined);
-  }
-
   const responseBody: ReviewContext = {
     employeeId: employee.id,
     employeeName: employee.display_name,
@@ -124,7 +107,7 @@ export async function GET(request: Request, context: RouteContext) {
     status: "pending",
     canSubmit: isCurrentCycle,
     canEdit: false,
-    ...(previousRow ? { previousReview: toApiReview(previousRow as ReviewRow) } : {}),
+    ...(previousReview ? { previousReview } : {}),
   };
 
   return jsonNoStore(responseBody, 200, auth.cookieHeaders ?? undefined);

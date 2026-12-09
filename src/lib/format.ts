@@ -94,6 +94,17 @@ export function getScoreLabel(score: number): string {
 }
 
 /**
+ * Returns the immediately preceding calendar month (YYYY-MM).
+ */
+export function getPreviousMonth(month: string): string {
+  const [yearStr, monthStr] = month.split("-");
+  const total = Number(yearStr) * 12 + (Number(monthStr) - 1) - 1;
+  const y = Math.floor(total / 12);
+  const m = ((total % 12) + 12) % 12 + 1;
+  return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
+}
+
+/**
  * Returns the 6 most recent calendar months ending at currentMonth (oldest to newest for left-to-right chart).
  */
 export function buildSixMonthWindow(currentMonth: string): string[] {

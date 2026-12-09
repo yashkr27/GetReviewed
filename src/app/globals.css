@@ -777,6 +777,22 @@ textarea:focus-visible,
   background: var(--bg);
 }
 
+.trend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+  font-size: 0.8125rem;
+  color: var(--secondary);
+}
+
+.trend-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .trend-table-wrap {
   margin-top: 12px;
   overflow-x: auto;

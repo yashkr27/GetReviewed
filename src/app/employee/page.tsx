@@ -15,9 +15,11 @@ import type { EmployeeHistory, Review } from "@/lib/types";
 
 const SERIES_STYLE = [
   { key: "outputQuality" as const, label: "Output Quality", color: "#0F2854", dash: undefined },
-  { key: "attendance" as const, label: "Attendance", color: "#B45309", dash: "6 4" },
+  { key: "attendance" as const, label: "Attendance", color: "#B45309", dash: "6 3" },
   { key: "teamwork" as const, label: "Teamwork", color: "#475569", dash: "2 3" },
 ] as const;
+
+type SeriesKey = (typeof SERIES_STYLE)[number]["key"];
 
 function TrendChart({
   currentMonth,
@@ -29,32 +31,83 @@ function TrendChart({
   const months = useMemo(() => buildSixMonthWindow(currentMonth), [currentMonth]);
   const byMonth = useMemo(() => new Map(reviews.map((r) => [r.month, r])), [reviews]);
 
-  const xPos = (idx: number) => 36 + idx * 58;
-  const yPos = (score: number) => 112 - score * 19;
+  const xPos = (idx: number) => 40 + idx * 58;
+  const yPos = (score: number) => 148 - score * 26;
+
+  // Compute collision offsets only when two or more series share the exact same non-zero score in a month
+  const xOffsetFor = (month: string, seriesKey: SeriesKey): number => {
+    const row = byMonth.get(month);
+    if (!row) return 0;
+    const score = row.scores[seriesKey];
+    const sameScoreKeys = SERIES_STYLE.map((s) => s.key).filter(
+      (k) => row.scores[k] === score
+    );
+    if (sameScoreKeys.length <= 1) return 0;
+    const pos = sameScoreKeys.indexOf(seriesKey);
+    if (sameScoreKeys.length === 2) {
+      return pos === 0 ? -5.5 : 5.5;
+    }
+    return (pos - 1) * 8.5;
+  };
+
+  const seriesPoints = useMemo(() => {
+    return SERIES_STYLE.map((series) => {
+      const pts = months.map((month, idx) => {
+        const rawScore = byMonth.get(month)?.scores[series.key];
+        const hasScore = rawScore != null;
+        const plottedScore = hasScore ? rawScore : 0;
+        return {
+          idx,
+          month,
+          hasScore,
+          score: plottedScore,
+          x: xPos(idx) + (hasScore ? xOffsetFor(month, series.key) : 0),
+          y: yPos(plottedScore),
+        };
+      });
+      return {
+        series,
+        pts,
+        polylinePoints: pts.map((p) => `${p.x},${p.y}`).join(" "),
+      };
+    });
+  }, [months, byMonth]);
+
+  if (reviews.length === 0) {
+    return (
+      <div className="context-box" style={{ marginTop: 0 }}>
+        <p className="small muted" style={{ margin: 0 }}>
+          No published reviews yet. Your six-month score graph will appear after
+          your first check-in.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div>
       <svg
-        viewBox="0 0 360 134"
+        viewBox="0 0 368 174"
         width="100%"
         role="img"
-        aria-label="Six-month performance trend across Output Quality, Attendance, and Teamwork from 1 to 5"
+        aria-label="Six-month line graph of Output Quality, Attendance, and Teamwork on a 0 to 5 scale"
       >
-        {[1, 2, 3, 4, 5].map((tick) => (
+        {/* Horizontal score gridlines (0..5) */}
+        {[0, 1, 2, 3, 4, 5].map((tick) => (
           <g key={tick}>
             <line
-              x1={26}
-              x2={346}
+              x1={28}
+              x2={350}
               y1={yPos(tick)}
               y2={yPos(tick)}
-              stroke="#D8DFEA"
-              strokeWidth={tick % 2 === 1 ? 1 : 0.6}
+              stroke={tick === 0 ? "#94A3B8" : "#D8DFEA"}
+              strokeWidth={tick === 0 ? 1.2 : tick % 2 === 1 ? 0.9 : 0.65}
             />
             <text
-              x={10}
+              x={11}
               y={yPos(tick) + 4}
-              fill="#475569"
-              fontSize={10}
+              fill={tick === 0 ? "#0F2854" : "#475569"}
+              fontSize={10.5}
               fontWeight={600}
             >
               {tick}
@@ -62,72 +115,145 @@ function TrendChart({
           </g>
         ))}
 
-        {months.map((month, idx) => (
-          <text
-            key={month}
-            x={xPos(idx)}
-            y={128}
-            fill="#475569"
-            fontSize={10}
-            textAnchor="middle"
-          >
-            {formatMonthCompact(month)}
-          </text>
-        ))}
+        {/* Left Y-axis line */}
+        <line
+          x1={28}
+          x2={28}
+          y1={yPos(5)}
+          y2={yPos(0)}
+          stroke="#94A3B8"
+          strokeWidth={1}
+        />
 
-        {SERIES_STYLE.map((series, sIdx) => {
-          const offset = sIdx * 3 - 3;
+        {/* Vertical month guides and x-axis labels */}
+        {months.map((month, idx) => {
+          const hasReview = byMonth.has(month);
           return (
-            <g key={series.key}>
-              {months.map((month, idx) => {
-                const current = byMonth.get(month)?.scores[series.key];
-                const prev = idx > 0 ? byMonth.get(months[idx - 1])?.scores[series.key] : undefined;
-                if (current == null) return null;
-
-                return (
-                  <g key={`${series.key}-${month}`}>
-                    {prev != null && (
-                      <line
-                        x1={xPos(idx - 1) + offset}
-                        x2={xPos(idx) + offset}
-                        y1={yPos(prev)}
-                        y2={yPos(current)}
-                        stroke={series.color}
-                        strokeWidth={2}
-                        strokeDasharray={series.dash}
-                      />
-                    )}
-                    {sIdx === 1 ? (
-                      <rect
-                        x={xPos(idx) + offset - 3.2}
-                        y={yPos(current) - 3.2}
-                        width={6.4}
-                        height={6.4}
-                        fill="#FAC212"
-                        stroke="#0F2854"
-                        strokeWidth={1.2}
-                      />
-                    ) : (
-                      <circle
-                        cx={xPos(idx) + offset}
-                        cy={yPos(current)}
-                        r={sIdx === 0 ? 3.6 : 3.1}
-                        fill={sIdx === 2 ? "#FEFFFE" : series.color}
-                        stroke={series.color}
-                        strokeWidth={1.6}
-                      />
-                    )}
-                  </g>
-                );
-              })}
+            <g key={month}>
+              <line
+                x1={xPos(idx)}
+                x2={xPos(idx)}
+                y1={yPos(5)}
+                y2={yPos(0)}
+                stroke="#EEF2F7"
+                strokeWidth={1}
+                strokeDasharray={hasReview ? undefined : "2 3"}
+              />
+              <text
+                x={xPos(idx)}
+                y={166}
+                fill={hasReview ? "#0F2854" : "#475569"}
+                fontSize={10.5}
+                fontWeight={hasReview ? 600 : 400}
+                textAnchor="middle"
+              >
+                {formatMonthCompact(month)}
+              </text>
             </g>
           );
         })}
+
+        {/* Continuous multi-series trend lines (0..5 across all 6 months) */}
+        {seriesPoints.map(({ series, polylinePoints }) => (
+          <polyline
+            key={`line-${series.key}`}
+            fill="none"
+            points={polylinePoints}
+            stroke={series.color}
+            strokeWidth={2.2}
+            strokeDasharray={series.dash}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ))}
+
+        {/* Zero-baseline indicators for missing months */}
+        {months.map((month, idx) => {
+          if (byMonth.has(month)) return null;
+          const label =
+            month === currentMonth
+              ? `${formatMonthLong(month)} · Current cycle pending`
+              : `${formatMonthLong(month)} · No review submitted`;
+          return (
+            <circle
+              key={`zero-${month}`}
+              cx={xPos(idx)}
+              cy={yPos(0)}
+              r={2.8}
+              fill="#FEFFFE"
+              stroke="#64748B"
+              strokeWidth={1.4}
+            >
+              <title>{label}</title>
+            </circle>
+          );
+        })}
+
+        {/* Score markers on reviewed months (drawn on top of lines) */}
+        {seriesPoints.map(({ series, pts }, sIdx) => (
+          <g key={`markers-${series.key}`}>
+            {pts
+              .filter((pt) => pt.hasScore)
+              .map((pt) => {
+                const tooltip = `${formatMonthLong(pt.month)} · ${series.label}: ${pt.score} / 5`;
+                if (sIdx === 1) {
+                  return (
+                    <rect
+                      key={`pt-${series.key}-${pt.month}`}
+                      x={pt.x - 3.8}
+                      y={pt.y - 3.8}
+                      width={7.6}
+                      height={7.6}
+                      rx={1}
+                      fill="#FAC212"
+                      stroke="#0F2854"
+                      strokeWidth={1.3}
+                    >
+                      <title>{tooltip}</title>
+                    </rect>
+                  );
+                }
+                return (
+                  <circle
+                    key={`pt-${series.key}-${pt.month}`}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={sIdx === 0 ? 4.1 : 3.6}
+                    fill={sIdx === 2 ? "#FEFFFE" : series.color}
+                    stroke={series.color}
+                    strokeWidth={1.8}
+                  >
+                    <title>{tooltip}</title>
+                  </circle>
+                );
+              })}
+          </g>
+        ))}
       </svg>
 
-      <p className="caption" style={{ margin: "6px 0 0" }}>
-        ● Output Quality &nbsp;&nbsp; ■ Attendance &nbsp;&nbsp; ○ Teamwork
-      </p>
+      <div className="trend-legend" aria-label="Chart legend">
+        <span className="trend-legend-item">
+          <svg width="24" height="12" viewBox="0 0 24 12" aria-hidden="true">
+            <line x1="1" y1="6" x2="23" y2="6" stroke="#0F2854" strokeWidth="2.2" />
+            <circle cx="12" cy="6" r="3.8" fill="#0F2854" />
+          </svg>
+          <span>Output Quality</span>
+        </span>
+        <span className="trend-legend-item">
+          <svg width="24" height="12" viewBox="0 0 24 12" aria-hidden="true">
+            <line x1="1" y1="6" x2="23" y2="6" stroke="#B45309" strokeWidth="2.2" strokeDasharray="5 2.5" />
+            <rect x="8.5" y="2.5" width="7" height="7" rx="1" fill="#FAC212" stroke="#0F2854" strokeWidth="1.2" />
+          </svg>
+          <span>Attendance</span>
+        </span>
+        <span className="trend-legend-item">
+          <svg width="24" height="12" viewBox="0 0 24 12" aria-hidden="true">
+            <line x1="1" y1="6" x2="23" y2="6" stroke="#475569" strokeWidth="2.2" strokeDasharray="2 3" />
+            <circle cx="12" cy="6" r="3.4" fill="#FEFFFE" stroke="#475569" strokeWidth="1.8" />
+          </svg>
+          <span>Teamwork</span>
+        </span>
+      </div>
 
       <div className="trend-table-wrap">
         <table className="trend-table">
@@ -387,8 +513,8 @@ export default function EmployeeDashboardPage() {
                   Score trend (6 months)
                 </h2>
                 <p className="caption" style={{ marginTop: 4 }}>
-                  Fixed 1–5 scale across the current and five prior calendar months.
-                  Missing months appear as gaps rather than zeroes.
+                  0–5 scale across the current and five prior calendar months.
+                  Months without a review drop to 0 on the graph.
                 </p>
                 <div style={{ marginTop: 12 }}>
                   <TrendChart
