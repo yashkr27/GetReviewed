@@ -2,15 +2,24 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { RefObject, useState } from "react";
 import type { Role } from "@/lib/types";
 
 interface AppHeaderProps {
   role?: Role;
   displayName?: string;
+  jarvisOpen?: boolean;
+  onToggleJarvis?: () => void;
+  jarvisTriggerRef?: RefObject<HTMLButtonElement | null>;
 }
 
-export function AppHeader({ role, displayName }: AppHeaderProps) {
+export function AppHeader({
+  role,
+  displayName,
+  jarvisOpen,
+  onToggleJarvis,
+  jarvisTriggerRef,
+}: AppHeaderProps) {
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
 
@@ -24,6 +33,9 @@ export function AppHeader({ role, displayName }: AppHeaderProps) {
   async function handleSignOut() {
     if (signingOut) return;
     setSigningOut(true);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
     try {
       await fetch("/api/auth/sign-out", {
         method: "POST",
@@ -61,6 +73,20 @@ export function AppHeader({ role, displayName }: AppHeaderProps) {
               {role === "manager" ? "Manager" : "Employee"}
               {displayName ? ` · ${displayName}` : ""}
             </span>
+          )}
+          {role && onToggleJarvis && (
+            <button
+              ref={jarvisTriggerRef}
+              type="button"
+              className={`btn btn-secondary btn-small jarvis-toggle-btn ${
+                jarvisOpen ? "active" : ""
+              }`}
+              aria-expanded={Boolean(jarvisOpen)}
+              onClick={onToggleJarvis}
+            >
+              <span className="jarvis-dot" aria-hidden="true" />
+              {jarvisOpen ? "Hide Jarvis" : "Ask Jarvis"}
+            </button>
           )}
           {role && (
             <button

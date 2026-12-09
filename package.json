@@ -13,6 +13,7 @@
     "db:seed": "tsx scripts/seed.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.8.0",
     "@supabase/supabase-js": "^2.49.4",
     "next": "^15.3.3",
     "react": "^19.0.0",

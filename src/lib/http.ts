@@ -148,6 +148,42 @@ export function unavailable(
   );
 }
 
+export function payloadTooLarge(
+  message = "The uploaded audio exceeds the maximum allowed size.",
+  extraHeaders?: HeadersInit
+): NextResponse<ApiErrorBody> {
+  return jsonNoStore(
+    { code: "PAYLOAD_TOO_LARGE", message },
+    413,
+    extraHeaders
+  );
+}
+
+export function unsupportedMediaType(
+  message = "Unsupported audio format. Record or upload WAV, MP3, WebM, OGG, M4A, AAC, or FLAC audio.",
+  extraHeaders?: HeadersInit
+): NextResponse<ApiErrorBody> {
+  return jsonNoStore(
+    { code: "UNSUPPORTED_MEDIA_TYPE", message },
+    415,
+    extraHeaders
+  );
+}
+
+export function rateLimited(
+  message = "Too many Jarvis requests in a short time. Wait a moment and try again.",
+  extraHeaders?: HeadersInit
+): NextResponse<ApiErrorBody> {
+  return jsonNoStore({ code: "RATE_LIMITED", message }, 429, extraHeaders);
+}
+
+export function gatewayTimeout(
+  message = "Jarvis timed out waiting for the AI provider. Your current draft is intact — try again.",
+  extraHeaders?: HeadersInit
+): NextResponse<ApiErrorBody> {
+  return jsonNoStore({ code: "PROVIDER_TIMEOUT", message }, 504, extraHeaders);
+}
+
 function getAllowedOrigins(request: Request): Set<string> {
   const allowed = new Set<string>();
 

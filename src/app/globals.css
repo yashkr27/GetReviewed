@@ -1096,6 +1096,276 @@ textarea:focus-visible,
   border: 1px solid var(--divider);
 }
 
+/* Jarvis Assistant (Crystal Group theme) */
+.jarvis-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+}
+
+.jarvis-toggle-btn.active {
+  background: var(--surface-active);
+  border-color: var(--navy);
+}
+
+.jarvis-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--yellow);
+  border: 1px solid var(--navy);
+  flex-shrink: 0;
+}
+
+.jarvis-drawer {
+  position: fixed;
+  top: 64px;
+  right: 0;
+  bottom: 0;
+  width: min(410px, 100vw);
+  background: var(--bg);
+  border-left: 1px solid var(--divider);
+  box-shadow: -8px 0 24px rgba(15, 40, 84, 0.08);
+  display: flex;
+  flex-direction: column;
+  z-index: 40;
+  animation: jarvisSlideIn 180ms var(--ease-out);
+}
+
+@keyframes jarvisSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.jarvis-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface);
+}
+
+.jarvis-title {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: var(--navy);
+}
+
+.jarvis-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--secondary);
+}
+
+.jarvis-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.jarvis-close-btn {
+  min-height: 36px;
+}
+
+.jarvis-messages {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.jarvis-empty {
+  padding: 8px 0;
+}
+
+.jarvis-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.jarvis-prompt-chip {
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--divider-strong);
+  background: var(--surface);
+  color: var(--navy);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.jarvis-prompt-chip:hover:not(:disabled) {
+  background: var(--surface-active);
+  border-color: var(--navy);
+}
+
+.jarvis-msg {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--divider);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.jarvis-msg-user {
+  align-self: flex-end;
+  background: var(--navy);
+  border-color: var(--navy);
+  color: var(--bg);
+}
+
+.jarvis-msg-jarvis {
+  align-self: flex-start;
+  background: var(--surface);
+  color: var(--navy);
+}
+
+.jarvis-msg-error {
+  align-self: stretch;
+  background: var(--error-bg);
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.jarvis-msg-meta {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--yellow-soft);
+  border: 1px solid var(--yellow);
+  color: var(--navy);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.jarvis-msg-text {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.jarvis-choices {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.jarvis-choice-btn {
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--navy);
+  background: var(--bg);
+  color: var(--navy);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.jarvis-choice-btn:hover:not(:disabled) {
+  background: var(--yellow);
+  color: var(--navy);
+}
+
+.jarvis-msg-actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+
+.jarvis-composer {
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--divider);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jarvis-mic-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--secondary);
+}
+
+.jarvis-textarea {
+  width: 100%;
+  resize: none;
+  padding: 10px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--divider-strong);
+  background: var(--bg);
+  color: var(--navy);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.jarvis-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jarvis-mic-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 4px;
+  border: 1px solid var(--divider-strong);
+  background: var(--surface);
+  color: var(--navy);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.jarvis-mic-btn:hover:not(:disabled) {
+  background: var(--surface-active);
+  border-color: var(--navy);
+}
+
+.jarvis-mic-btn.recording {
+  background: var(--yellow);
+  border-color: var(--navy);
+  color: var(--navy);
+}
+
+.jarvis-highlight {
+  border-left: 4px solid var(--yellow);
+  padding-left: 12px;
+  background: var(--surface);
+  border-radius: 4px;
+}
+
+@media (max-width: 640px) {
+  .jarvis-drawer {
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    border-left: none;
+  }
+}
+
 @media (max-width: 860px) {
   .manager-grid,
   .employee-grid {

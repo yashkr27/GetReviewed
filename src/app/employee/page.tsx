@@ -1,9 +1,17 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppHeader } from "@/components/AppHeader";
+import {
+  JarvisPanel,
+  type ActionExecutionResult,
+} from "@/components/JarvisPanel";
 import { ScoreTrendChart } from "@/components/ScoreTrendChart";
+import type {
+  AssistantNavigateResponse,
+  AssistantViewState,
+} from "@/lib/ai/types";
 import {
   SCORE_DIMENSIONS,
   formatMonthLong,
@@ -18,6 +26,12 @@ export default function EmployeeDashboardPage() {
   const [history, setHistory] = useState<EmployeeHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [jarvisOpen, setJarvisOpen] = useState(false);
+  const [highlightedMonth, setHighlightedMonth] = useState<string | null>(null);
+
+  const timelineHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const trendHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const jarvisTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -75,9 +89,69 @@ export default function EmployeeDashboardPage() {
     history && latestReview?.month !== history.currentMonth
   );
 
+  const jarvisViewState = useMemo<AssistantViewState>(
+    () => ({
+      selectedMonth: history?.currentMonth,
+    }),
+    [history?.currentMonth]
+  );
+
+  const handleJarvisNavigate = useCallback(
+    async (
+      action: AssistantNavigateResponse
+    ): Promise<ActionExecutionResult> => {
+      if (action.destination === "employee.trend") {
+        const el = trendHeadingRef.current;
+        if (!el) {
+          return { ok: false, error: "Score trend section is not available yet." };
+        }
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.focus();
+        return { ok: true, announcement: "Six-month score trend focused" };
+      }
+
+      if (action.destination === "employee.timeline") {
+        if (action.month) {
+          const itemEl = document.getElementById(`timeline-${action.month}`);
+          if (!itemEl) {
+            return {
+              ok: false,
+              error: `Could not locate ${formatMonthLong(action.month)} in your timeline.`,
+            };
+          }
+          setHighlightedMonth(action.month);
+          itemEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          itemEl.focus();
+          return {
+            ok: true,
+            announcement: `${formatMonthLong(action.month)} review focused in timeline`,
+          };
+        }
+
+        const headingEl = timelineHeadingRef.current;
+        if (!headingEl) {
+          return { ok: false, error: "Review timeline is not available yet." };
+        }
+        setHighlightedMonth(null);
+        headingEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        headingEl.focus();
+        return { ok: true, announcement: "Review timeline focused" };
+      }
+
+      return { ok: false, error: "Unsupported navigation target." };
+    },
+    []
+  );
+
   return (
     <>
-      <AppHeader role="employee" displayName={displayName || undefined} />
+      <AppHeader
+        role="employee"
+        displayName={displayName || undefined}
+        jarvisOpen={jarvisOpen}
+        onToggleJarvis={() => setJarvisOpen((prev) => !prev)}
+        jarvisTriggerRef={jarvisTriggerRef}
+      />
       <main className="page-shell">
         <div className="page-header">
           <div>
@@ -193,7 +267,12 @@ export default function EmployeeDashboardPage() {
               </section>
 
               <section className="panel" aria-labelledby="timelineTitle">
-                <h2 id="timelineTitle" className="section-title">
+                <h2
+                  id="timelineTitle"
+                  ref={timelineHeadingRef}
+                  tabIndex={-1}
+                  className="section-title"
+                >
                   Review timeline
                 </h2>
                 {history.reviews.length === 0 ? (
@@ -203,7 +282,16 @@ export default function EmployeeDashboardPage() {
                 ) : (
                   <ul className="timeline">
                     {history.reviews.map((review) => (
-                      <li className="timeline-item" key={review.month}>
+                      <li
+                        className={`timeline-item ${
+                          highlightedMonth === review.month
+                            ? "jarvis-highlight"
+                            : ""
+                        }`}
+                        id={`timeline-${review.month}`}
+                        tabIndex={-1}
+                        key={review.month}
+                      >
                         <div className="panel-head">
                           <strong>{formatMonthLong(review.month)}</strong>
                           <span className="caption">
@@ -236,7 +324,12 @@ export default function EmployeeDashboardPage() {
 
             <div className="stack">
               <section className="panel" aria-labelledby="trendTitle">
-                <h2 id="trendTitle" className="section-title">
+                <h2
+                  id="trendTitle"
+                  ref={trendHeadingRef}
+                  tabIndex={-1}
+                  className="section-title"
+                >
                   Score trend (6 months)
                 </h2>
                 <p className="caption" style={{ marginTop: 4 }}>
@@ -254,6 +347,17 @@ export default function EmployeeDashboardPage() {
           </div>
         )}
       </main>
+      <JarvisPanel
+        role="employee"
+        open={jarvisOpen}
+        onClose={() => setJarvisOpen(false)}
+        accountKey={`employee:${displayName}`}
+        viewState={jarvisViewState}
+        viewRevision={0}
+        draftRevision={0}
+        onExecuteNavigate={handleJarvisNavigate}
+        triggerButtonRef={jarvisTriggerRef}
+      />
     </>
   );
 }

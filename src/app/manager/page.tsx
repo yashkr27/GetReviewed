@@ -3,7 +3,17 @@
 import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppHeader } from "@/components/AppHeader";
+import {
+  JarvisPanel,
+  type ActionExecutionResult,
+} from "@/components/JarvisPanel";
 import { ScorePicker } from "@/components/ScorePicker";
+import { mergeDraftPatch } from "@/lib/ai/client-guards";
+import type {
+  AssistantDraftUpdateResponse,
+  AssistantNavigateResponse,
+  AssistantViewState,
+} from "@/lib/ai/types";
 import {
   SCORE_DIMENSIONS,
   formatMonthLong,
@@ -123,8 +133,18 @@ export default function ManagerDashboardPage() {
     message: string;
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [jarvisOpen, setJarvisOpen] = useState(false);
+  const [viewRevision, setViewRevision] = useState(0);
+  const [draftRevision, setDraftRevision] = useState(0);
+  const [pickerFallbackHint, setPickerFallbackHint] = useState<string | null>(
+    null
+  );
 
   const editorHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const cycleSelectRef = useRef<HTMLSelectElement | null>(null);
+  const cycleHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const queueHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const jarvisTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -267,6 +287,7 @@ export default function ManagerDashboardPage() {
 
   function updateDraft(patch: Partial<DraftState>) {
     if (!activeDraftKey) return;
+    setDraftRevision((r) => r + 1);
     setDrafts((prev) => ({
       ...prev,
       [activeDraftKey]: {
@@ -277,6 +298,7 @@ export default function ManagerDashboardPage() {
   }
 
   function updateEditDraft(patch: Partial<DraftState>) {
+    setDraftRevision((r) => r + 1);
     setEditDraft((prev) => ({
       ...(prev ?? EMPTY_DRAFT),
       ...patch,
@@ -284,6 +306,7 @@ export default function ManagerDashboardPage() {
   }
 
   function selectEmployee(entry: RosterEntry) {
+    setViewRevision((r) => r + 1);
     setSelectedEmployeeId(entry.employeeId);
     setIsEditing(false);
     setEditDraft(null);
@@ -295,6 +318,8 @@ export default function ManagerDashboardPage() {
   }
 
   function handleMonthChange(nextMonth: string) {
+    setViewRevision((r) => r + 1);
+    setPickerFallbackHint(null);
     setFilterMode("all");
     setIsEditing(false);
     setEditDraft(null);
@@ -582,6 +607,205 @@ export default function ManagerDashboardPage() {
     }
   }
 
+  const jarvisViewState = useMemo<AssistantViewState>(
+    () => ({
+      selectedMonth: dashboard?.selectedMonth,
+      filterMode,
+      selectedEmployeeId: selectedEmployeeId ?? undefined,
+      activeReviewStatus: context?.status,
+      isEditing,
+      activeDraft: isEditing && editDraft ? editDraft : activeDraft,
+    }),
+    [dashboard?.selectedMonth, filterMode, selectedEmployeeId, context?.status, isEditing, editDraft, activeDraft]
+  );
+
+  const handleJarvisNavigate = useCallback(
+    async (
+      action: AssistantNavigateResponse
+    ): Promise<ActionExecutionResult> => {
+      if (!dashboard) {
+        return { ok: false, error: "Dashboard is still loading. Try again." };
+      }
+
+      if (action.destination === "manager.cyclePicker") {
+        const el = cycleSelectRef.current;
+        if (!el) {
+          return { ok: false, error: "Cycle selector is not visible yet." };
+        }
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.focus();
+        let openedProgrammatically = false;
+        try {
+          const pickerEl = el as HTMLSelectElement & { showPicker?: () => void };
+          if (typeof pickerEl.showPicker === "function") {
+            pickerEl.showPicker();
+            openedProgrammatically = true;
+          }
+        } catch {
+          openedProgrammatically = false;
+        }
+        if (!openedProgrammatically) {
+          setPickerFallbackHint(
+            "Cycle selector focused — press Space or Alt+Down to open."
+          );
+        } else {
+          setPickerFallbackHint(null);
+        }
+        return {
+          ok: true,
+          announcement: `Cycle selector focused, ${formatMonthLong(dashboard.selectedMonth)} selected`,
+        };
+      }
+
+      if (action.destination === "manager.cycle" && action.month) {
+        if (
+          isEditing &&
+          typeof window !== "undefined" &&
+          !window.confirm(
+            "You have an edit form open. Switch cycles and leave edit mode?"
+          )
+        ) {
+          return {
+            ok: false,
+            error: "Kept your current edit form open.",
+          };
+        }
+
+        setPickerFallbackHint(null);
+        const loaded = await loadDashboard(action.month);
+        if (!loaded) {
+          return {
+            ok: false,
+            error: `Could not load ${formatMonthLong(action.month)}. Your current view and draft are preserved — try again.`,
+          };
+        }
+
+        setFilterMode("all");
+        setIsEditing(false);
+        setEditDraft(null);
+        setFieldErrors({});
+        setSubmitBanner(null);
+        requestAnimationFrame(() => {
+          cycleHeadingRef.current?.focus();
+        });
+        return {
+          ok: true,
+          announcement: formatMonthLong(loaded.selectedMonth),
+        };
+      }
+
+      if (action.destination === "manager.queue") {
+        const nextFilter = action.filter ?? "all";
+        setFilterMode(nextFilter);
+        requestAnimationFrame(() => {
+          queueHeadingRef.current?.focus();
+        });
+        return {
+          ok: true,
+          announcement: `${nextFilter} filter applied`,
+        };
+      }
+
+      if (action.destination === "manager.review" && action.employeeId) {
+        const targetMonth = action.month ?? dashboard.selectedMonth;
+        if (targetMonth !== dashboard.selectedMonth) {
+          const loaded = await loadDashboard(targetMonth);
+          if (!loaded) {
+            return {
+              ok: false,
+              error: `Could not load ${formatMonthLong(targetMonth)}. Try again.`,
+            };
+          }
+        }
+        setSelectedEmployeeId(action.employeeId);
+        setIsEditing(false);
+        setEditDraft(null);
+        setFieldErrors({});
+        setSubmitBanner(null);
+        requestAnimationFrame(() => {
+          editorHeadingRef.current?.focus();
+        });
+        return {
+          ok: true,
+          announcement:
+            action.announcement ??
+            `Opened ${action.employeeName ?? "review"} for ${formatMonthLong(targetMonth)}`,
+        };
+      }
+
+      return { ok: false, error: "Unsupported navigation target." };
+    },
+    [dashboard, isEditing, loadDashboard]
+  );
+
+  const handleJarvisDraftUpdate = useCallback(
+    async (
+      action: AssistantDraftUpdateResponse
+    ): Promise<ActionExecutionResult> => {
+      if (!dashboard) {
+        return { ok: false, error: "Dashboard is still loading. Try again." };
+      }
+
+      if (dashboard.selectedMonth !== action.month) {
+        const loaded = await loadDashboard(action.month);
+        if (!loaded) {
+          return {
+            ok: false,
+            error: `Could not switch to ${formatMonthLong(action.month)}. Try again.`,
+          };
+        }
+      }
+
+      setSelectedEmployeeId(action.employeeId);
+      setFieldErrors({});
+      setSubmitBanner(null);
+
+      if (action.mode === "create") {
+        const key = `${action.employeeId}:${action.month}`;
+        setIsEditing(false);
+        setEditDraft(null);
+        setDrafts((prev) => ({
+          ...prev,
+          [key]: mergeDraftPatch(prev[key] ?? EMPTY_DRAFT, action.patch),
+        }));
+        requestAnimationFrame(() => {
+          editorHeadingRef.current?.focus();
+        });
+        return {
+          ok: true,
+          announcement: `Draft updated for ${action.employeeName}`,
+        };
+      }
+
+      // Edit mode against published review
+      const sourceReview = action.baseReview ?? context?.review;
+      const baseDraft: DraftState =
+        isEditing &&
+        selectedEmployeeId === action.employeeId &&
+        editDraft
+          ? editDraft
+          : sourceReview
+            ? {
+                outputQuality: sourceReview.scores.outputQuality,
+                attendance: sourceReview.scores.attendance,
+                teamwork: sourceReview.scores.teamwork,
+                feedback: sourceReview.feedback,
+              }
+            : EMPTY_DRAFT;
+
+      setEditDraft(mergeDraftPatch(baseDraft, action.patch));
+      setIsEditing(true);
+      requestAnimationFrame(() => {
+        editorHeadingRef.current?.focus();
+      });
+      return {
+        ok: true,
+        announcement: `Edit draft prepared for ${action.employeeName}`,
+      };
+    },
+    [context?.review, dashboard, editDraft, isEditing, loadDashboard, selectedEmployeeId]
+  );
+
   const progressRatio =
     dashboard && dashboard.total > 0 ? dashboard.submitted / dashboard.total : 0;
   const hasNextPending = Boolean(
@@ -594,11 +818,19 @@ export default function ManagerDashboardPage() {
 
   return (
     <>
-      <AppHeader role="manager" displayName={displayName} />
+      <AppHeader
+        role="manager"
+        displayName={displayName}
+        jarvisOpen={jarvisOpen}
+        onToggleJarvis={() => setJarvisOpen((prev) => !prev)}
+        jarvisTriggerRef={jarvisTriggerRef}
+      />
       <main className="page-shell">
         <div className="page-header">
           <div>
-            <h1 className="page-title">Monthly check-ins</h1>
+            <h1 ref={cycleHeadingRef} tabIndex={-1} className="page-title">
+              Monthly check-ins
+            </h1>
             <p className="page-subtitle">
               {dashboard
                 ? `${formatMonthLong(dashboard.selectedMonth)} · Asia/Kolkata review cycle`
@@ -613,6 +845,7 @@ export default function ManagerDashboardPage() {
               <label className="field-inline" htmlFor="cycleMonth">
                 <span>Cycle</span>
                 <select
+                  ref={cycleSelectRef}
                   id="cycleMonth"
                   className="select-control"
                   value={dashboard.selectedMonth}
@@ -627,6 +860,11 @@ export default function ManagerDashboardPage() {
                   ))}
                 </select>
               </label>
+              {pickerFallbackHint && (
+                <p className="caption" role="status" style={{ margin: 0 }}>
+                  {pickerFallbackHint}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -669,7 +907,7 @@ export default function ManagerDashboardPage() {
             <aside className="panel">
               <div className="panel-head">
                 <div>
-                  <h2 className="section-title">
+                  <h2 ref={queueHeadingRef} tabIndex={-1} className="section-title">
                     {isReadOnlyPastCycle ? "Submitted reviews" : "Team queue"}
                   </h2>
                   <div className="progress-summary">
@@ -682,7 +920,10 @@ export default function ManagerDashboardPage() {
                         <button
                           type="button"
                           className="inline-filter-link"
-                          onClick={() => setFilterMode("pending")}
+                          onClick={() => {
+                            setViewRevision((r) => r + 1);
+                            setFilterMode("pending");
+                          }}
                           aria-pressed={filterMode === "pending"}
                           title="Filter queue to pending employees"
                         >
@@ -727,7 +968,10 @@ export default function ManagerDashboardPage() {
                       key={tab.id}
                       type="button"
                       aria-pressed={filterMode === tab.id}
-                      onClick={() => setFilterMode(tab.id)}
+                      onClick={() => {
+                        setViewRevision((r) => r + 1);
+                        setFilterMode(tab.id);
+                      }}
                     >
                       {tab.label}
                     </button>
@@ -1104,6 +1348,18 @@ export default function ManagerDashboardPage() {
           </section>
         )}
       </main>
+      <JarvisPanel
+        role="manager"
+        open={jarvisOpen}
+        onClose={() => setJarvisOpen(false)}
+        accountKey={`manager:${displayName}`}
+        viewState={jarvisViewState}
+        viewRevision={viewRevision}
+        draftRevision={draftRevision}
+        onExecuteNavigate={handleJarvisNavigate}
+        onExecuteDraftUpdate={handleJarvisDraftUpdate}
+        triggerButtonRef={jarvisTriggerRef}
+      />
     </>
   );
 }

@@ -15,6 +15,7 @@ tags:
   - name: Auth
   - name: Manager
   - name: Employee
+  - name: AI
 security:
   - DemoSession: []
 
@@ -304,6 +305,117 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
 
+  /ai/transcribe:
+    post:
+      tags: [AI]
+      summary: Transcribe a spoken Jarvis command into editable text
+      operationId: transcribeAudio
+      description: |
+        Accept one binary audio field named `audio` in multipart/form-data.
+        Validates MIME type and 5 MB size limit before calling the Gemini provider
+        (`GEMINI_API_KEY`, defaulting to `gemini-3.5-flash-lite` with `store: false`).
+        Returns editable transcript text with no action tools executed.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio]
+              properties:
+                audio:
+                  type: string
+                  format: binary
+                  description: Audio clip (WAV, MP3, WebM, OGG, M4A, AAC, FLAC, up to 5 MB).
+      responses:
+        '200':
+          description: Transcription completed or silence detected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TranscribeResponse'
+              examples:
+                speech:
+                  value:
+                    transcript: Hey Jarvis, open the July review cycle.
+                    noSpeech: false
+                silence:
+                  value:
+                    transcript: ''
+                    noSpeech: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/ProviderTimeout'
+
+  /ai/assistant:
+    post:
+      tags: [AI]
+      summary: Interpret a typed or confirmed-transcript Jarvis command
+      operationId: interpretAssistantCommand
+      description: |
+        Derives caller role server-side from the verified Supabase session and
+        authorizes every read, navigation destination, and draft patch independently.
+        Never submits or publishes reviews automatically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantRequest'
+            example:
+              message: Hey Jarvis, open the July review cycle.
+      responses:
+        '200':
+          description: Typed assistant response (`answer`, `navigate`, `draft_update`, or `clarification`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantResponse'
+              examples:
+                managerOpenJuly:
+                  value:
+                    kind: navigate
+                    destination: manager.cycle
+                    month: '2026-07'
+                    focus: cycleResults
+                    announcement: July 2026
+                    message: Opening July 2026 (past cycle, read-only).
+                clarifyMonth:
+                  value:
+                    kind: clarification
+                    question: Would you like to open July 2026 or August 2026?
+                    choices:
+                      - label: July 2026
+                        value: '2026-07'
+                      - label: August 2026
+                        value: '2026-08'
+                    clarificationToken: eyJjaWQiOiIuLi4ifQ.sig
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/ProviderTimeout'
+
 components:
   securitySchemes:
     DemoSession:
@@ -361,6 +473,42 @@ components:
           example:
             code: SERVICE_UNAVAILABLE
             message: The request could not be confirmed. Try again.
+    PayloadTooLarge:
+      description: Uploaded audio exceeds the 5 MB size limit.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PAYLOAD_TOO_LARGE
+            message: Audio clip exceeds the 5 MB limit. Record a shorter message and try again.
+    UnsupportedMediaType:
+      description: Uploaded audio MIME type is not supported.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNSUPPORTED_MEDIA_TYPE
+            message: Unsupported audio format. Record or upload WAV, MP3, WebM, OGG, M4A, AAC, or FLAC audio.
+    RateLimited:
+      description: Request rate limit or AI provider quota reached.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: RATE_LIMITED
+            message: Too many Jarvis requests in a short time. Wait a moment and try again.
+    ProviderTimeout:
+      description: AI provider timed out before responding.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PROVIDER_TIMEOUT
+            message: Jarvis timed out waiting for the AI provider. Your current draft is intact — try again.
   schemas:
     SignInRequest:
       type: object
@@ -574,3 +722,188 @@ components:
           description: Field names or dot-separated field paths mapped to validation messages.
           additionalProperties:
             type: string
+    TranscribeResponse:
+      type: object
+      required: [transcript, noSpeech]
+      properties:
+        transcript:
+          type: string
+        noSpeech:
+          type: boolean
+    AssistantViewState:
+      type: object
+      properties:
+        selectedMonth:
+          $ref: '#/components/schemas/ReviewMonth'
+        filterMode:
+          type: string
+          enum: [all, pending, submitted]
+        selectedEmployeeId:
+          type: string
+          format: uuid
+        activeReviewStatus:
+          $ref: '#/components/schemas/ReviewStatus'
+        isEditing:
+          type: boolean
+        activeDraft:
+          type: object
+          properties:
+            outputQuality:
+              type: integer
+              nullable: true
+            attendance:
+              type: integer
+              nullable: true
+            teamwork:
+              type: integer
+              nullable: true
+            feedback:
+              type: string
+    AssistantRequest:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        viewState:
+          $ref: '#/components/schemas/AssistantViewState'
+        clarificationToken:
+          type: string
+        sessionToken:
+          type: string
+        requestId:
+          type: string
+    AssistantAnswerResponse:
+      type: object
+      required: [kind, message]
+      properties:
+        kind:
+          type: string
+          enum: [answer]
+        message:
+          type: string
+        code:
+          type: string
+          enum: [no_record, unsupported, read_only, forbidden]
+        sourceMonth:
+          $ref: '#/components/schemas/ReviewMonth'
+        recordRef:
+          type: object
+          properties:
+            employeeId:
+              type: string
+              format: uuid
+            employeeName:
+              type: string
+            month:
+              $ref: '#/components/schemas/ReviewMonth'
+        speakableText:
+          type: string
+        sessionToken:
+          type: string
+    AssistantNavigateResponse:
+      type: object
+      required: [kind, destination, focus, message]
+      properties:
+        kind:
+          type: string
+          enum: [navigate]
+        destination:
+          type: string
+          enum:
+            - manager.cyclePicker
+            - manager.cycle
+            - manager.queue
+            - manager.review
+            - employee.timeline
+            - employee.trend
+        month:
+          $ref: '#/components/schemas/ReviewMonth'
+        filter:
+          type: string
+          enum: [all, pending, submitted]
+        employeeId:
+          type: string
+          format: uuid
+        employeeName:
+          type: string
+        focus:
+          type: string
+          enum: [cyclePicker, cycleResults, queue, reviewPanel, timeline, timelineItem, trend]
+        announcement:
+          type: string
+        message:
+          type: string
+        sessionToken:
+          type: string
+    AssistantDraftUpdateResponse:
+      type: object
+      required: [kind, employeeId, employeeName, month, mode, expectedStatus, patch, message]
+      properties:
+        kind:
+          type: string
+          enum: [draft_update]
+        employeeId:
+          type: string
+          format: uuid
+        employeeName:
+          type: string
+        month:
+          $ref: '#/components/schemas/ReviewMonth'
+        mode:
+          type: string
+          enum: [create, edit]
+        expectedStatus:
+          $ref: '#/components/schemas/ReviewStatus'
+        patch:
+          type: object
+          properties:
+            outputQuality:
+              $ref: '#/components/schemas/Score'
+            attendance:
+              $ref: '#/components/schemas/Score'
+            teamwork:
+              $ref: '#/components/schemas/Score'
+            feedback:
+              type: string
+              maxLength: 500
+            feedbackMode:
+              type: string
+              enum: [replace, append]
+        baseReview:
+          $ref: '#/components/schemas/Review'
+        message:
+          type: string
+        sessionToken:
+          type: string
+    AssistantClarificationResponse:
+      type: object
+      required: [kind, question, clarificationToken]
+      properties:
+        kind:
+          type: string
+          enum: [clarification]
+        question:
+          type: string
+        choices:
+          type: array
+          items:
+            type: object
+            required: [label, value]
+            properties:
+              label:
+                type: string
+              value:
+                type: string
+        clarificationToken:
+          type: string
+        sessionToken:
+          type: string
+    AssistantResponse:
+      oneOf:
+        - $ref: '#/components/schemas/AssistantAnswerResponse'
+        - $ref: '#/components/schemas/AssistantNavigateResponse'
+        - $ref: '#/components/schemas/AssistantDraftUpdateResponse'
+        - $ref: '#/components/schemas/AssistantClarificationResponse'
