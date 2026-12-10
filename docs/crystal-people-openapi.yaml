@@ -878,6 +878,29 @@ components:
           type: string
         sessionToken:
           type: string
+    AssistantReviewSavedResponse:
+      type: object
+      required: [kind, mode, employeeId, employeeName, month, review, message]
+      properties:
+        kind:
+          type: string
+          enum: [review_saved]
+        mode:
+          type: string
+          enum: [create, edit]
+        employeeId:
+          type: string
+          format: uuid
+        employeeName:
+          type: string
+        month:
+          $ref: '#/components/schemas/ReviewMonth'
+        review:
+          $ref: '#/components/schemas/Review'
+        message:
+          type: string
+        sessionToken:
+          type: string
     AssistantClarificationResponse:
       type: object
       required: [kind, question, clarificationToken]
@@ -906,4 +929,5 @@ components:
         - $ref: '#/components/schemas/AssistantAnswerResponse'
         - $ref: '#/components/schemas/AssistantNavigateResponse'
         - $ref: '#/components/schemas/AssistantDraftUpdateResponse'
+        - $ref: '#/components/schemas/AssistantReviewSavedResponse'
         - $ref: '#/components/schemas/AssistantClarificationResponse'

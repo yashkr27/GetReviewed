@@ -35,8 +35,51 @@ function createFakeSupabase(
       const filters: Array<{ col: string; val: unknown }> = [];
       let orderBy: { col: string; ascending: boolean } | null = null;
       let limitVal: number | null = null;
+      let pendingInsert: Record<string, unknown> | null = null;
+      let pendingUpdate: Record<string, unknown> | null = null;
 
       const execute = () => {
+        if (table === "reviews" && pendingInsert) {
+          const newRow: FakeReviewRow = {
+            employee_id: String(pendingInsert.employee_id),
+            manager_id: String(pendingInsert.manager_id),
+            review_month: String(pendingInsert.review_month),
+            output_quality: Number(pendingInsert.output_quality),
+            attendance: Number(pendingInsert.attendance),
+            teamwork: Number(pendingInsert.teamwork),
+            feedback: String(pendingInsert.feedback),
+            submitted_at: "2026-12-10T06:00:00Z",
+          };
+          reviews.push(newRow);
+          pendingInsert = null;
+          return [newRow];
+        }
+
+        if (table === "reviews" && pendingUpdate) {
+          const matched = reviews.filter((row) =>
+            filters.every(
+              (f) => (row as unknown as Record<string, unknown>)[f.col] === f.val
+            )
+          );
+          for (const row of matched) {
+            if (pendingUpdate.output_quality !== undefined) {
+              row.output_quality = Number(pendingUpdate.output_quality);
+            }
+            if (pendingUpdate.attendance !== undefined) {
+              row.attendance = Number(pendingUpdate.attendance);
+            }
+            if (pendingUpdate.teamwork !== undefined) {
+              row.teamwork = Number(pendingUpdate.teamwork);
+            }
+            if (pendingUpdate.feedback !== undefined) {
+              row.feedback = String(pendingUpdate.feedback);
+            }
+            row.submitted_at = "2026-12-10T06:05:00Z";
+          }
+          pendingUpdate = null;
+          return matched;
+        }
+
         const source =
           table === "profiles"
             ? [...profiles]
@@ -64,6 +107,14 @@ function createFakeSupabase(
 
       const chain = {
         select: () => chain,
+        insert: (payload: Record<string, unknown>) => {
+          pendingInsert = payload;
+          return chain;
+        },
+        update: (payload: Record<string, unknown>) => {
+          pendingUpdate = payload;
+          return chain;
+        },
         eq: (col: string, val: unknown) => {
           filters.push({ col, val });
           return chain;
@@ -75,6 +126,10 @@ function createFakeSupabase(
         limit: (n: number) => {
           limitVal = n;
           return chain;
+        },
+        single: async () => {
+          const rows = execute();
+          return { data: rows[0] ?? null, error: null };
         },
         maybeSingle: async () => {
           const rows = execute();
@@ -533,16 +588,18 @@ describe("Jarvis manager acceptance checks (T01–T08)", () => {
     }
   });
 
-  it("T07 (M-08–09): opens edit mode against published current review and blocks past-month edits", async () => {
+  it("T07 (M-08–09): saves current-cycle edits & relative bumps directly, auto-submits complete new reviews, and blocks past-month edits", async () => {
     const { profiles, reviews, byName } = buildStandardFixtures();
     const karanId = byName.get("Karan Malhotra")!;
+    const ishitaId = byName.get("Ishita Roy")!;
     const supabase = createFakeSupabase(profiles, reviews);
 
+    // Explicit bump to 5 on published December review saves directly!
     const currentEdit = await runAssistantTurn({
       profile: MANAGER_PROFILE,
       supabase,
       request: {
-        message: "Edit Karan's review to set Teamwork to 5.",
+        message: "Bump up Karan's Teamwork to 5.",
         viewState: {
           selectedMonth: "2026-12",
           selectedEmployeeId: karanId,
@@ -558,11 +615,68 @@ describe("Jarvis manager acceptance checks (T01–T08)", () => {
       })),
     });
 
-    expect(currentEdit.kind).toBe("draft_update");
-    if (currentEdit.kind === "draft_update") {
+    expect(currentEdit.kind).toBe("review_saved");
+    if (currentEdit.kind === "review_saved") {
       expect(currentEdit.mode).toBe("edit");
-      expect(currentEdit.baseReview?.scores.outputQuality).toBe(4);
-      expect(currentEdit.patch).toEqual({ teamwork: 5 });
+      expect(currentEdit.review.scores.teamwork).toBe(5);
+      expect(currentEdit.review.scores.outputQuality).toBe(4);
+    }
+
+    // Relative bump down (-1) from 5 -> 4 saves directly!
+    const bumpDown = await runAssistantTurn({
+      profile: MANAGER_PROFILE,
+      supabase,
+      request: {
+        message: "Bump down Karan's Teamwork.",
+        viewState: {
+          selectedMonth: "2026-12",
+          selectedEmployeeId: karanId,
+          activeReviewStatus: "submitted",
+        },
+      },
+      now: FIXED_DEC_NOW,
+      provider: makeMockProvider(() => ({
+        tool: "prepare_draft_patch",
+        employeeQuery: "Karan",
+        scoreDeltas: { teamwork: -1 },
+        isEditRequest: true,
+      })),
+    });
+    expect(bumpDown.kind).toBe("review_saved");
+    if (bumpDown.kind === "review_saved") {
+      expect(bumpDown.review.scores.teamwork).toBe(4);
+    }
+
+    // Complete brand-new review on pending employee auto-submits directly!
+    const fullNew = await runAssistantTurn({
+      profile: MANAGER_PROFILE,
+      supabase,
+      request: {
+        message:
+          "Add review for Ishita: Output Quality 4, Attendance 5, Teamwork 4, feedback 'Strong release execution.'",
+        viewState: {
+          selectedMonth: "2026-12",
+          selectedEmployeeId: ishitaId,
+          activeReviewStatus: "pending",
+        },
+      },
+      now: FIXED_DEC_NOW,
+      provider: makeMockProvider(() => ({
+        tool: "prepare_draft_patch",
+        employeeQuery: "Ishita",
+        scores: { outputQuality: 4, attendance: 5, teamwork: 4 },
+        feedbackText: "Strong release execution.",
+      })),
+    });
+    expect(fullNew.kind).toBe("review_saved");
+    if (fullNew.kind === "review_saved") {
+      expect(fullNew.mode).toBe("create");
+      expect(fullNew.employeeName).toBe("Ishita Roy");
+      expect(fullNew.review.scores).toEqual({
+        outputQuality: 4,
+        attendance: 5,
+        teamwork: 4,
+      });
     }
 
     // Past cycle edit request stays read-only
@@ -619,7 +733,7 @@ describe("Jarvis manager acceptance checks (T01–T08)", () => {
     if (stale.kind !== "clarification") return;
     expect(stale.question.toLowerCase()).toContain("already published");
 
-    // Manager confirms switching to edit flow
+    // Manager confirms updating the published record -> saves directly!
     const confirmed = await runAssistantTurn({
       profile: MANAGER_PROFILE,
       supabase,
@@ -630,10 +744,10 @@ describe("Jarvis manager acceptance checks (T01–T08)", () => {
       now: FIXED_DEC_NOW,
       provider: makeMockProvider(() => ({ tool: "clarify" })),
     });
-    expect(confirmed.kind).toBe("draft_update");
-    if (confirmed.kind === "draft_update") {
+    expect(confirmed.kind).toBe("review_saved");
+    if (confirmed.kind === "review_saved") {
       expect(confirmed.mode).toBe("edit");
-      expect(confirmed.patch).toEqual({ teamwork: 5 });
+      expect(confirmed.review.scores.teamwork).toBe(5);
     }
   });
 });

@@ -51,6 +51,11 @@ export interface ModelIntentResult {
     attendance?: number | null;
     teamwork?: number | null;
   } | null;
+  scoreDeltas?: {
+    outputQuality?: number | null;
+    attendance?: number | null;
+    teamwork?: number | null;
+  } | null;
   invalidScoreField?: string | null;
   invalidScoreValue?: number | null;
   feedbackText?: string | null;
@@ -81,23 +86,6 @@ export interface AiProvider {
   interpretIntent(input: InterpretIntentInput): Promise<ModelIntentResult>;
   generateCoaching(input: CoachingInput): Promise<string>;
 }
-
-const TRANSCRIBE_SCHEMA = {
-  type: "object",
-  properties: {
-    speechDetected: {
-      type: "boolean",
-      description:
-        "True if clear human speech is present; false for silence, noise, or unintelligible audio.",
-    },
-    transcript: {
-      type: "string",
-      description:
-        "Verbatim transcript preserving employee names, month names, numeric scores 1-5, and self-corrections. Empty string if no speech.",
-    },
-  },
-  required: ["speechDetected", "transcript"],
-};
 
 const INTENT_SCHEMA = {
   type: "object",
@@ -143,7 +131,18 @@ const INTENT_SCHEMA = {
         attendance: { type: "number" },
         teamwork: { type: "number" },
       },
-      description: "Explicitly dictated score values.",
+      description:
+        "Explicit target score values (e.g. 'bump up Teamwork to 4' -> teamwork: 4, 'bump down Attendance to 2' -> attendance: 2).",
+    },
+    scoreDeltas: {
+      type: "object",
+      properties: {
+        outputQuality: { type: "number" },
+        attendance: { type: "number" },
+        teamwork: { type: "number" },
+      },
+      description:
+        "Relative score adjustments ONLY when no target number is specified (e.g. 'bump up Teamwork' -> teamwork: 1, 'bump down Attendance' -> attendance: -1).",
     },
     invalidScoreField: {
       type: "string",
@@ -279,8 +278,8 @@ function buildManagerSystemInstruction(input: InterpretIntentInput): string {
     "- filter_queue: user asks to filter roster to 'all', 'pending' ('show remaining'), or 'submitted'.",
     "- open_review: user asks to view/open a specific employee's review (optionally for a specific month).",
     "- review_next: user asks to 'review next' pending employee.",
-    "- prepare_draft_patch: user dictates scores (outputQuality, attendance, teamwork — 'team score' maps to teamwork), feedback text, 'actually, 3' correction, 'add this to the comment', or asks to edit/correct a review.",
-    "- unsupported_request: user asks to sign out, submit/save automatically, or do something unsupported.",
+    "- prepare_draft_patch: user dictates scores (outputQuality, attendance, teamwork — 'team score' maps to teamwork), relative adjustments ('bump up Teamwork' -> scoreDeltas.teamwork=1, 'bump down Attendance' -> scoreDeltas.attendance=-1, 'bump up Teamwork to 4' -> scores.teamwork=4), feedback text, 'actually, 3' correction, 'add this to the comment', or asks to edit/add/update a review.",
+    "- unsupported_request: user asks to sign out or do something unsupported (note: submitting/saving/editing/bumping a review IS supported via prepare_draft_patch).",
     "- mixed_request: user combines a supported action (e.g. setting Teamwork to 4) with an unsupported action (e.g. signing out). Populate both the supported fields and unsupportedAction + hasMixedUnsupported=true.",
     "- clarify: request is genuinely unclear.",
     "",
@@ -339,12 +338,16 @@ class GeminiAiProvider implements AiProvider {
         {
           model: config.transcribeModel,
           store: false,
+          generation_config: {
+            thinking_level: "minimal",
+            max_output_tokens: 256,
+          },
           system_instruction:
-            "You are a speech-to-text transcriber for a workplace review assistant called Jarvis. Listen carefully to the audio clip and transcribe all spoken English words verbatim. Preserve employee names, month names, scores (digits 1 to 5), and self-corrections (e.g. 'actually, 3'). Do not answer questions or add commentary. Only set speechDetected=false and transcript='' if the clip is completely silent or contains zero recognizable human speech.",
+            "Transcribe spoken English commands verbatim for a workplace check-in app called Jarvis. Preserve employee names, month names, scores 1-5, and self-corrections. Output ONLY the raw transcript text with no quotes or commentary. Output literally NO_SPEECH only if the clip is silent or has zero recognizable words.",
           input: [
             {
               type: "text",
-              text: "Transcribe every spoken word in the attached audio clip verbatim and return JSON matching the schema.",
+              text: "Transcribe verbatim:",
             },
             {
               type: "audio",
@@ -352,11 +355,6 @@ class GeminiAiProvider implements AiProvider {
               mime_type: params.mimeType as "audio/wav",
             },
           ],
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: TRANSCRIBE_SCHEMA,
-          },
         },
         {
           timeout_ms: TRANSCRIBE_TIMEOUT_MS,
@@ -365,30 +363,14 @@ class GeminiAiProvider implements AiProvider {
       );
 
       const raw = interaction.output_text?.trim() ?? "";
-      if (!raw) {
+      if (!raw || /^NO_SPEECH[.!]?$/i.test(raw)) {
         return { transcript: "", noSpeech: true };
       }
 
-      try {
-        const parsed = JSON.parse(raw) as {
-          speechDetected?: boolean;
-          transcript?: string;
-        };
-        const transcript =
-          typeof parsed.transcript === "string" ? parsed.transcript.trim() : "";
-        const noSpeech =
-          parsed.speechDetected === false || transcript.length === 0;
-        return {
-          transcript: noSpeech ? "" : transcript,
-          noSpeech,
-        };
-      } catch {
-        // Fallback if model returned plain unwrapped text
-        return {
-          transcript: raw,
-          noSpeech: raw.length === 0,
-        };
-      }
+      return {
+        transcript: raw,
+        noSpeech: false,
+      };
     } catch (err) {
       throw classifyProviderError(err);
     }
@@ -406,6 +388,9 @@ class GeminiAiProvider implements AiProvider {
         {
           model: config.assistantModel,
           store: false,
+          generation_config: {
+            thinking_level: "minimal",
+          },
           system_instruction: systemInstruction,
           input: `User utterance: ${JSON.stringify(input.message)}`,
           response_format: {

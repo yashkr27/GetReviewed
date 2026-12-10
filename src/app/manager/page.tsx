@@ -12,6 +12,7 @@ import { mergeDraftPatch } from "@/lib/ai/client-guards";
 import type {
   AssistantDraftUpdateResponse,
   AssistantNavigateResponse,
+  AssistantReviewSavedResponse,
   AssistantViewState,
 } from "@/lib/ai/types";
 import {
@@ -804,6 +805,48 @@ export default function ManagerDashboardPage() {
     [context?.review, dashboard, editDraft, isEditing, loadDashboard, selectedEmployeeId]
   );
 
+  const handleJarvisReviewSaved = useCallback(
+    async (
+      action: AssistantReviewSavedResponse
+    ): Promise<ActionExecutionResult> => {
+      const key = `${action.employeeId}:${action.month}`;
+      setDrafts((prev) => {
+        if (!(key in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      setIsEditing(false);
+      setEditDraft(null);
+      setFieldErrors({});
+      setSelectedEmployeeId(action.employeeId);
+
+      const refreshed = await loadDashboard(action.month);
+      await loadReviewContext(action.employeeId, action.month);
+
+      setSubmitBanner({
+        kind: "success",
+        title: action.mode === "edit" ? "Review updated" : "Review submitted",
+        message: action.message,
+      });
+      requestAnimationFrame(() => {
+        editorHeadingRef.current?.focus();
+      });
+
+      if (!refreshed) {
+        return {
+          ok: false,
+          error: "Saved on the server, but could not refresh the dashboard queue.",
+        };
+      }
+      return {
+        ok: true,
+        announcement: action.message,
+      };
+    },
+    [loadDashboard, loadReviewContext]
+  );
+
   const progressRatio =
     dashboard && dashboard.total > 0 ? dashboard.submitted / dashboard.total : 0;
   const hasNextPending = Boolean(
@@ -1348,6 +1391,7 @@ export default function ManagerDashboardPage() {
         draftRevision={draftRevision}
         onExecuteNavigate={handleJarvisNavigate}
         onExecuteDraftUpdate={handleJarvisDraftUpdate}
+        onExecuteReviewSaved={handleJarvisReviewSaved}
       />
     </>
   );

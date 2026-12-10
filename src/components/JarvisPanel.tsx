@@ -30,6 +30,7 @@ import type {
   AssistantDraftUpdateResponse,
   AssistantNavigateResponse,
   AssistantResponse,
+  AssistantReviewSavedResponse,
   AssistantViewState,
   ClarificationChoice,
   TranscribeResponse,
@@ -66,6 +67,9 @@ interface JarvisPanelProps {
   onExecuteDraftUpdate?: (
     action: AssistantDraftUpdateResponse
   ) => Promise<ActionExecutionResult>;
+  onExecuteReviewSaved?: (
+    action: AssistantReviewSavedResponse
+  ) => Promise<ActionExecutionResult>;
 }
 
 const MANAGER_QUICK_PROMPTS = [
@@ -80,6 +84,12 @@ const EMPLOYEE_QUICK_PROMPTS = [
   "Show my Teamwork trend",
   "How can I improve my Teamwork?",
   "Show my history",
+];
+
+const TRANSCRIBE_STEPS = [
+  "Converting voice to text…",
+  "Capturing names & scores…",
+  "Almost ready…",
 ];
 
 const POS_STORAGE_KEY = "crystal_jarvis_widget_pos";
@@ -102,6 +112,60 @@ function formatSeconds(sec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function MicSvgIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="9" y="2.5" width="6" height="11" rx="3" />
+      <path d="M5 10.5a7 7 0 0 0 14 0" />
+      <line x1="12" y1="17.5" x2="12" y2="21.5" />
+      <line x1="8.5" y1="21.5" x2="15.5" y2="21.5" />
+    </svg>
+  );
+}
+
+function StopSvgIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <rect x="5" y="5" width="14" height="14" rx="2.5" />
+    </svg>
+  );
+}
+
+function SendSvgIcon() {
+  return (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 3L10 14" />
+      <path d="M21 3L14.5 21L10 14L3 9.5L21 3Z" />
+    </svg>
+  );
+}
+
 export function JarvisPanel({
   role,
   accountKey,
@@ -110,6 +174,7 @@ export function JarvisPanel({
   draftRevision,
   onExecuteNavigate,
   onExecuteDraftUpdate,
+  onExecuteReviewSaved,
 }: JarvisPanelProps) {
   const [open, setOpen] = useState(false);
   const [hasOpenedBefore, setHasOpenedBefore] = useState(false);
@@ -128,10 +193,16 @@ export function JarvisPanel({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+
+  // Voice recording & animated loader states
   const [recording, setRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [silenceProgress, setSilenceProgress] = useState(0);
   const [transcribing, setTranscribing] = useState(false);
+  const [transcribeStepIdx, setTranscribeStepIdx] = useState(0);
   const [micHint, setMicHint] = useState<string | null>(null);
+
   const [announcement, setAnnouncement] = useState("");
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(
     null
@@ -148,6 +219,7 @@ export function JarvisPanel({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const recorderRef = useRef<ActiveVoiceRecorder | null>(null);
+  const stoppingRecordingRef = useRef(false);
   const dragStateRef = useRef<{
     pointerId: number;
     startX: number;
@@ -230,6 +302,8 @@ export function JarvisPanel({
   useEffect(() => {
     if (!recording) {
       setRecordingSeconds(0);
+      setAudioLevel(0);
+      setSilenceProgress(0);
       return;
     }
     const id = window.setInterval(() => {
@@ -237,6 +311,18 @@ export function JarvisPanel({
     }, 1000);
     return () => window.clearInterval(id);
   }, [recording]);
+
+  // Rotate engaging micro-status while transcribing
+  useEffect(() => {
+    if (!transcribing) {
+      setTranscribeStepIdx(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setTranscribeStepIdx((i) => (i + 1) % TRANSCRIBE_STEPS.length);
+    }, 1100);
+    return () => window.clearInterval(id);
+  }, [transcribing]);
 
   // Reset conversation and clarification tokens whenever account switches (S-06, T14)
   useEffect(() => {
@@ -344,7 +430,10 @@ export function JarvisPanel({
     const drag = dragStateRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
 
-    if (!drag.moved && isDragGesture(drag.startX, drag.startY, e.clientX, e.clientY)) {
+    if (
+      !drag.moved &&
+      isDragGesture(drag.startX, drag.startY, e.clientX, e.clientY)
+    ) {
       drag.moved = true;
       setIsDragging(true);
     }
@@ -597,6 +686,50 @@ export function JarvisPanel({
         return;
       }
 
+      if (body.kind === "review_saved") {
+        if (onExecuteReviewSaved) {
+          const result = await onExecuteReviewSaved(body);
+          if (result.ok) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: makeMessageId(),
+                sender: "jarvis",
+                text: body.message,
+                sourceMonth: body.month,
+              },
+            ]);
+            if (result.announcement) {
+              setAnnouncement("");
+              requestAnimationFrame(() =>
+                setAnnouncement(result.announcement ?? "")
+              );
+            }
+          } else {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: makeMessageId(),
+                sender: "jarvis",
+                text: `${body.message} Refresh the page if the queue did not update.`,
+                sourceMonth: body.month,
+              },
+            ]);
+          }
+        } else {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: makeMessageId(),
+              sender: "jarvis",
+              text: body.message,
+              sourceMonth: body.month,
+            },
+          ]);
+        }
+        return;
+      }
+
       if (body.kind === "draft_update") {
         if (!onExecuteDraftUpdate) {
           setMessages((prev) => [
@@ -653,20 +786,33 @@ export function JarvisPanel({
     }
   }
 
-  async function handleToggleRecording() {
-    if (transcribing || sending) return;
-
-    if (recording && recorderRef.current) {
+  const finishRecording = useCallback(
+    async (reason: "manual" | "silence" | "initial_timeout" = "manual") => {
+      if (stoppingRecordingRef.current) return;
       const active = recorderRef.current;
+      if (!active) return;
+
+      stoppingRecordingRef.current = true;
       recorderRef.current = null;
       setRecording(false);
+      setAudioLevel(0);
+      setSilenceProgress(0);
+
+      if (reason === "initial_timeout") {
+        active.cancel();
+        stoppingRecordingRef.current = false;
+        setMicHint("No speech detected — tap the mic when you're ready to speak.");
+        return;
+      }
+
       setTranscribing(true);
+      setMicHint(null);
 
       try {
         const clip = await active.stop();
         if (clip.blob.size <= 44 || clip.peakAmplitude < 0.002) {
           setMicHint(
-            "No microphone audio detected. Check your mic input and try again, or type your request."
+            "No microphone audio detected. Check your mic input or type your request."
           );
           return;
         }
@@ -701,7 +847,11 @@ export function JarvisPanel({
         }
 
         setInput(data.transcript);
-        setMicHint("Transcript ready — edit if needed and press Send.");
+        setMicHint(
+          reason === "silence"
+            ? "Auto-stopped on pause — ready to send."
+            : "Transcript ready — press Enter or Send."
+        );
         requestAnimationFrame(() => {
           inputRef.current?.focus();
         });
@@ -711,13 +861,30 @@ export function JarvisPanel({
         );
       } finally {
         setTranscribing(false);
+        stoppingRecordingRef.current = false;
       }
+    },
+    []
+  );
+
+  async function handleToggleRecording() {
+    if (transcribing || sending) return;
+
+    if (recording && recorderRef.current) {
+      await finishRecording("manual");
       return;
     }
 
     setMicHint(null);
+    stoppingRecordingRef.current = false;
     try {
-      const active = await startVoiceRecording();
+      const active = await startVoiceRecording({
+        onLevel: (lvl) => setAudioLevel(lvl),
+        onSilenceProgress: (prog) => setSilenceProgress(prog),
+        onAutoStop: (reason) => {
+          void finishRecording(reason);
+        },
+      });
       recorderRef.current = active;
       setRecording(true);
     } catch (err) {
@@ -797,6 +964,9 @@ export function JarvisPanel({
   const quickPrompts =
     role === "manager" ? MANAGER_QUICK_PROMPTS : EMPLOYEE_QUICK_PROMPTS;
 
+  // 5 reactive equalizer bar heights driven by live mic level
+  const eqWeights = [0.55, 0.9, 1.0, 0.85, 0.5];
+
   return (
     <>
       <div className="sr-only" aria-live="polite" aria-atomic="true">
@@ -840,7 +1010,7 @@ export function JarvisPanel({
 
             <p className="jarvis-tutorial-copy">
               {role === "manager"
-                ? "You can use Jarvis to drive your tasks for you. Ask Jarvis to add a review for someone, edit a submitted review, check who's left, or open any past cycle — by typing or voice."
+                ? "You can use Jarvis to drive your tasks for you. Ask Jarvis to add a review for someone, bump up or edit a submitted review, check who's left, or open any past cycle — by typing or voice."
                 : "Ask Jarvis to read your latest feedback, explain your six-month score trend, open a past review, or suggest ways to improve — by typing or voice."}
             </p>
 
@@ -851,7 +1021,7 @@ export function JarvisPanel({
                   className="jarvis-prompt-chip"
                   onClick={() =>
                     handleTutorialExample({
-                      text: "Open Ishita's review. Give Teamwork 4 and write ",
+                      text: "Add a review for Ishita: Output Quality 4, Attendance 5, Teamwork 4, feedback ",
                       autoSend: false,
                     })
                   }
@@ -863,12 +1033,12 @@ export function JarvisPanel({
                   className="jarvis-prompt-chip"
                   onClick={() =>
                     handleTutorialExample({
-                      text: "Edit Karan's review to set Teamwork to 5",
+                      text: "Bump up Karan's Teamwork to 5",
                       autoSend: false,
                     })
                   }
                 >
-                  Edit a review
+                  Bump up a review
                 </button>
                 <button
                   type="button"
@@ -941,7 +1111,7 @@ export function JarvisPanel({
                 </h2>
                 <p className="jarvis-chat-subtitle">
                   {role === "manager"
-                    ? "Drafts require manual submit"
+                    ? "Voice & chat · Completes review actions"
                     : "Private to your reviews"}
                 </p>
               </div>
@@ -987,7 +1157,7 @@ export function JarvisPanel({
               <div className="jarvis-empty">
                 <p className="small muted" style={{ margin: "0 0 10px" }}>
                   {role === "manager"
-                    ? "Tell Jarvis what to do — switch cycles, check who is pending, open a review, or dictate scores and feedback."
+                    ? "Tell Jarvis what to do — switch cycles, check who is pending, add a review, or bump up/down any current-cycle score."
                     : "Ask Jarvis about your published feedback, monthly scores, six-month trend, or improvement tips."}
                 </p>
                 <div className="jarvis-prompts" aria-label="Suggested prompts">
@@ -1063,60 +1233,137 @@ export function JarvisPanel({
 
             {sending && (
               <div className="jarvis-msg jarvis-msg-jarvis" aria-busy="true">
-                <p className="jarvis-msg-text muted">Thinking…</p>
+                <div className="jarvis-thinking-dots">
+                  <span />
+                  <span />
+                  <span />
+                </div>
               </div>
             )}
             <div ref={messagesEndRef} />
           </div>
 
           <form className="jarvis-composer" onSubmit={handleFormSubmit}>
-            {micHint && (
+            {/* Live voice equalizer strip while recording */}
+            {recording && (
+              <div className="jarvis-voice-strip" role="status">
+                <div className="jarvis-eq" aria-hidden="true">
+                  {eqWeights.map((weight, idx) => {
+                    const h = Math.round(
+                      5 + Math.min(1, audioLevel * weight * 1.4) * 15
+                    );
+                    return (
+                      <span
+                        key={idx}
+                        className="jarvis-eq-bar"
+                        style={{ height: `${h}px` }}
+                      />
+                    );
+                  })}
+                </div>
+                <span className="jarvis-voice-label">
+                  {silenceProgress > 0
+                    ? "Pause detected — finishing…"
+                    : `Listening (${formatSeconds(recordingSeconds)}) · pause to finish`}
+                </span>
+                {silenceProgress > 0 && (
+                  <span className="jarvis-silence-track" aria-hidden="true">
+                    <span
+                      className="jarvis-silence-fill"
+                      style={{
+                        transform: `scaleX(${Math.min(1, silenceProgress)})`,
+                      }}
+                    />
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Engaging animated waveform + shimmer progress while transcribing */}
+            {transcribing && (
+              <div
+                className="jarvis-transcribe-loader"
+                role="status"
+                aria-busy="true"
+              >
+                <div className="jarvis-wave-loader" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                </div>
+                <div className="jarvis-transcribe-meta">
+                  <span className="jarvis-transcribe-text">
+                    {TRANSCRIBE_STEPS[transcribeStepIdx]}
+                  </span>
+                  <span className="jarvis-shimmer-track" aria-hidden="true">
+                    <span className="jarvis-shimmer-bar" />
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {!recording && !transcribing && micHint && (
               <p className="jarvis-mic-hint" role="status">
                 {micHint}
               </p>
             )}
-            <label htmlFor="jarvisInput" className="sr-only">
-              Ask Jarvis
-            </label>
-            <textarea
-              id="jarvisInput"
-              ref={inputRef}
-              className="jarvis-textarea"
-              rows={2}
-              maxLength={1000}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleInputKeyDown}
-              placeholder={
-                recording
-                  ? `Listening (${formatSeconds(recordingSeconds)})… tap Stop when finished`
-                  : transcribing
-                    ? "Transcribing your voice…"
-                    : 'Ask Jarvis (e.g. "Hey Jarvis, …")'
-              }
-              disabled={sending || transcribing}
-            />
-            <div className="jarvis-composer-bar">
-              <button
-                type="button"
-                className={`jarvis-mic-btn ${recording ? "recording" : ""}`}
-                onClick={() => void handleToggleRecording()}
+
+            {/* Standard inline typing bar with Mic icon & Send icon on the right */}
+            <div className="jarvis-input-shell">
+              <label htmlFor="jarvisInput" className="sr-only">
+                Ask Jarvis
+              </label>
+              <textarea
+                id="jarvisInput"
+                ref={inputRef}
+                className="jarvis-inline-textarea"
+                rows={1}
+                maxLength={1000}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleInputKeyDown}
+                placeholder={
+                  recording
+                    ? "Speak now…"
+                    : transcribing
+                      ? "Processing speech…"
+                      : "Ask Jarvis…"
+                }
                 disabled={sending || transcribing}
-                aria-pressed={recording}
-              >
-                {recording
-                  ? `Stop (${formatSeconds(recordingSeconds)})`
-                  : transcribing
-                    ? "Transcribing…"
-                    : "Voice input"}
-              </button>
-              <button
-                type="submit"
-                className="btn btn-small"
-                disabled={sending || transcribing || !input.trim()}
-              >
-                {sending ? "Sending…" : "Send"}
-              </button>
+              />
+
+              <div className="jarvis-inline-actions">
+                <button
+                  type="button"
+                  className={`jarvis-icon-btn jarvis-mic-icon-btn ${
+                    recording ? "recording" : ""
+                  }`}
+                  onClick={() => void handleToggleRecording()}
+                  disabled={sending || transcribing}
+                  aria-pressed={recording}
+                  aria-label={
+                    recording ? "Stop voice input" : "Start voice input"
+                  }
+                  title={
+                    recording
+                      ? "Stop listening (or pause 3.5s)"
+                      : "Speak to Jarvis"
+                  }
+                >
+                  {recording ? <StopSvgIcon /> : <MicSvgIcon />}
+                </button>
+
+                <button
+                  type="submit"
+                  className="jarvis-icon-btn jarvis-send-icon-btn"
+                  disabled={sending || transcribing || !input.trim()}
+                  aria-label="Send message"
+                  title="Send"
+                >
+                  <SendSvgIcon />
+                </button>
+              </div>
             </div>
           </form>
         </aside>

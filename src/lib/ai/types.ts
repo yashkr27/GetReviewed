@@ -107,6 +107,17 @@ export interface AssistantDraftUpdateResponse {
   sessionToken?: string;
 }
 
+export interface AssistantReviewSavedResponse {
+  kind: "review_saved";
+  mode: "create" | "edit";
+  employeeId: string;
+  employeeName: string;
+  month: string;
+  review: Review;
+  message: string;
+  sessionToken?: string;
+}
+
 export interface ClarificationChoice {
   label: string;
   value: string;
@@ -124,4 +135,5 @@ export type AssistantResponse =
   | AssistantAnswerResponse
   | AssistantNavigateResponse
   | AssistantDraftUpdateResponse
+  | AssistantReviewSavedResponse
   | AssistantClarificationResponse;

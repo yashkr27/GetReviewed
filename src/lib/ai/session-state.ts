@@ -32,6 +32,7 @@ export type PendingClarification =
       month?: string;
       intent: "open_review" | "draft_patch";
       patch?: DraftPatch;
+      scoreDeltas?: Partial<Record<"outputQuality" | "attendance" | "teamwork", number>>;
       isEditRequest?: boolean;
     }
   | {
@@ -40,6 +41,7 @@ export type PendingClarification =
       employeeName?: string;
       month: string;
       patch: DraftPatch;
+      scoreDeltas?: Partial<Record<"outputQuality" | "attendance" | "teamwork", number>>;
       unsupportedAction: string;
     }
   | {
@@ -48,6 +50,7 @@ export type PendingClarification =
       employeeName: string;
       month: string;
       patch: DraftPatch;
+      scoreDeltas?: Partial<Record<"outputQuality" | "attendance" | "teamwork", number>>;
     }
   | {
       type: "repair_draft";

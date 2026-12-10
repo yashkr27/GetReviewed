@@ -4,8 +4,11 @@ import { describe, expect, it } from "vitest";
 import { PencilRoboIcon } from "@/components/PencilRoboIcon";
 import { JarvisPanel } from "@/components/JarvisPanel";
 import {
+  AUTO_STOP_SILENCE_MS,
+  createSilenceTracker,
   downsampleFloat32,
   encodePcmToWav,
+  trimAudioSilence,
 } from "@/lib/ai/audio-recorder";
 import { normalizeAudioMimeType } from "@/lib/ai/config";
 import {
@@ -115,5 +118,54 @@ describe("Floating pencil-robot Jarvis widget & WAV recorder", () => {
     expect(panelHtml).toContain("jarvis-fab");
     expect(panelHtml).toContain("Open Jarvis assistant (drag to move anywhere)");
     expect(panelHtml).toContain('stroke="#0F2854"');
+  });
+
+  it("auto-stops recording after 3.5s of silence following speech and resets if speech resumes", () => {
+    const tracker = createSilenceTracker({ startedAtMs: 0 });
+
+    // Initial quiet calibration (0..200ms)
+    expect(tracker.update(0.002, 100).shouldAutoStop).toBe(false);
+    expect(tracker.update(0.002, 200).shouldAutoStop).toBe(false);
+
+    // User speaks (300ms..600ms)
+    tracker.update(0.08, 300);
+    const speaking = tracker.update(0.09, 500);
+    expect(speaking.hasSpeech).toBe(true);
+    expect(speaking.shouldAutoStop).toBe(false);
+
+    // Brief 2s pause -> shows silence progress, does NOT auto-stop yet
+    const midPause = tracker.update(0.002, 2500);
+    expect(midPause.silenceProgress).toBeGreaterThan(0);
+    expect(midPause.shouldAutoStop).toBe(false);
+
+    // User resumes speaking -> resets silence timer cleanly
+    const resumed = tracker.update(0.07, 2700);
+    expect(resumed.silenceMs).toBe(0);
+    expect(resumed.silenceProgress).toBe(0);
+
+    // User stops speaking for >= 3.5s -> triggers auto-stop!
+    const done = tracker.update(0.001, 2700 + AUTO_STOP_SILENCE_MS + 10);
+    expect(done.shouldAutoStop).toBe(true);
+    expect(done.isInitialTimeout).toBe(false);
+
+    // Initial silence with zero speech triggers initial timeout at 8s
+    const silentTracker = createSilenceTracker({ startedAtMs: 0 });
+    const timedOut = silentTracker.update(0.001, 8100);
+    expect(timedOut.shouldAutoStop).toBe(true);
+    expect(timedOut.isInitialTimeout).toBe(true);
+  });
+
+  it("trims trailing silence before encoding WAV to minimize upload and latency", () => {
+    const sampleRate = 16000;
+    // 1s silence + 1s active speech + 3.5s trailing silence = 5.5s total
+    const totalSamples = new Float32Array(Math.floor(sampleRate * 5.5));
+    for (let i = sampleRate; i < sampleRate * 2; i++) {
+      totalSamples[i] = Math.sin((2 * Math.PI * 300 * i) / sampleRate) * 0.25;
+    }
+
+    const trimmed = trimAudioSilence(totalSamples, sampleRate);
+    // Should be ~1.44s (1s speech + 220ms pad on each side), way shorter than 5.5s
+    expect(trimmed.length).toBeLessThan(sampleRate * 2);
+    expect(trimmed.length).toBeGreaterThan(sampleRate);
   });
 });

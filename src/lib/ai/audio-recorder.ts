@@ -1,10 +1,147 @@
 /**
- * Pure-browser 16 kHz mono 16-bit PCM WAV voice recorder with automatic
- * MediaRecorder fallback. Standard RIFF WAV avoids WebM/Opus header quirks
- * across Chrome, Brave, Edge, Firefox, and Safari when uploading to Gemini.
+ * Pure-browser 16 kHz mono 16-bit PCM WAV voice recorder with real-time
+ * Voice Activity Detection (3.5s silence auto-stop), live mic level metering,
+ * and leading/trailing silence trimming for fast Gemini transcription.
  */
 
 const TARGET_SAMPLE_RATE = 16000;
+
+export const AUTO_STOP_SILENCE_MS = 3500;
+export const SILENCE_HINT_MS = 1500;
+export const INITIAL_SILENCE_TIMEOUT_MS = 8000;
+export const MIN_SPEECH_RMS = 0.015;
+export const MIN_SPEECH_DURATION_MS = 140;
+
+export interface SilenceUpdate {
+  level: number;
+  hasSpeech: boolean;
+  silenceMs: number;
+  silenceProgress: number;
+  shouldAutoStop: boolean;
+  isInitialTimeout: boolean;
+}
+
+export interface SilenceTracker {
+  update(rms: number, nowMs: number): SilenceUpdate;
+}
+
+export function createSilenceTracker(opts?: {
+  autoStopSilenceMs?: number;
+  silenceHintMs?: number;
+  initialTimeoutMs?: number;
+  minSpeechRms?: number;
+  startedAtMs?: number;
+}): SilenceTracker {
+  const autoStopMs = opts?.autoStopSilenceMs ?? AUTO_STOP_SILENCE_MS;
+  const hintMs = opts?.silenceHintMs ?? SILENCE_HINT_MS;
+  const initialTimeoutMs = opts?.initialTimeoutMs ?? INITIAL_SILENCE_TIMEOUT_MS;
+  const minSpeechRms = opts?.minSpeechRms ?? MIN_SPEECH_RMS;
+
+  let startMs = opts?.startedAtMs ?? 0;
+  let initialized = opts?.startedAtMs !== undefined;
+  let noiseFloor = minSpeechRms * 0.5;
+  let calibrationCount = 0;
+  let speechAccumMs = 0;
+  let lastFrameMs = startMs;
+  let hasSpeech = false;
+  let lastSpeechMs = startMs;
+
+  return {
+    update(rms: number, nowMs: number): SilenceUpdate {
+      if (!initialized) {
+        startMs = nowMs;
+        lastFrameMs = nowMs;
+        lastSpeechMs = nowMs;
+        initialized = true;
+      }
+
+      const dt = Math.max(0, Math.min(500, nowMs - lastFrameMs));
+      lastFrameMs = nowMs;
+
+      // Calibrate ambient noise floor over the first ~250ms before speech
+      if (!hasSpeech && nowMs - startMs < 250) {
+        calibrationCount++;
+        noiseFloor =
+          (noiseFloor * (calibrationCount - 1) + rms) / calibrationCount;
+      }
+
+      const threshold = Math.max(minSpeechRms, Math.min(0.05, noiseFloor * 2.6));
+      const isSpeakingFrame = rms >= threshold;
+
+      if (isSpeakingFrame) {
+        speechAccumMs += dt || 80;
+        if (speechAccumMs >= MIN_SPEECH_DURATION_MS) {
+          hasSpeech = true;
+        }
+        lastSpeechMs = nowMs;
+      } else if (!hasSpeech) {
+        speechAccumMs = Math.max(0, speechAccumMs - dt * 0.5);
+      }
+
+      const silenceMs = hasSpeech ? Math.max(0, nowMs - lastSpeechMs) : 0;
+      const silenceProgress =
+        hasSpeech && silenceMs >= hintMs
+          ? Math.min(1, (silenceMs - hintMs) / Math.max(1, autoStopMs - hintMs))
+          : 0;
+
+      const isInitialTimeout =
+        !hasSpeech && nowMs - startMs >= initialTimeoutMs;
+      const shouldAutoStop =
+        (hasSpeech && silenceMs >= autoStopMs) || isInitialTimeout;
+
+      // Normalized visual equalizer level (0..1)
+      const level = Math.min(1, Math.max(0, (rms - noiseFloor * 0.5) / 0.12));
+
+      return {
+        level,
+        hasSpeech,
+        silenceMs,
+        silenceProgress,
+        shouldAutoStop,
+        isInitialTimeout,
+      };
+    },
+  };
+}
+
+/**
+ * Strips leading and trailing silence from a PCM buffer (leaving natural
+ * padding around speech) so auto-stopped clips don't upload dead air to Gemini.
+ */
+export function trimAudioSilence(
+  samples: Float32Array,
+  sampleRate = TARGET_SAMPLE_RATE,
+  threshold = MIN_SPEECH_RMS * 0.85,
+  padMs = 220
+): Float32Array {
+  if (samples.length === 0) return samples;
+
+  const frameSize = Math.max(1, Math.floor(sampleRate * 0.02)); // 20ms frames
+  let firstActiveFrame = -1;
+  let lastActiveFrame = -1;
+
+  for (let start = 0; start < samples.length; start += frameSize) {
+    const end = Math.min(samples.length, start + frameSize);
+    let sumSq = 0;
+    for (let i = start; i < end; i++) {
+      sumSq += samples[i] * samples[i];
+    }
+    const rms = Math.sqrt(sumSq / (end - start));
+    if (rms >= threshold) {
+      if (firstActiveFrame === -1) firstActiveFrame = start;
+      lastActiveFrame = end;
+    }
+  }
+
+  if (firstActiveFrame === -1 || lastActiveFrame === -1) {
+    return samples;
+  }
+
+  const padSamples = Math.floor((sampleRate * padMs) / 1000);
+  const trimStart = Math.max(0, firstActiveFrame - padSamples);
+  const trimEnd = Math.min(samples.length, lastActiveFrame + padSamples);
+  return samples.subarray(trimStart, trimEnd);
+}
 
 export function downsampleFloat32(
   samples: Float32Array,
@@ -67,8 +204,8 @@ export function encodePcmToWav(
   view.setUint32(4, 36 + dataByteLength, true);
   writeAscii(8, "WAVE");
   writeAscii(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM fmt chunk size
-  view.setUint16(20, 1, true); // AudioFormat = 1 (PCM)
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
   view.setUint16(22, numChannels, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * numChannels * bytesPerSample, true);
@@ -92,6 +229,13 @@ export interface RecordedClip {
   blob: Blob;
   filename: string;
   peakAmplitude: number;
+  hadSpeech: boolean;
+}
+
+export interface VoiceRecordingCallbacks {
+  onLevel?: (level: number) => void;
+  onSilenceProgress?: (progress: number) => void;
+  onAutoStop?: (reason: "silence" | "initial_timeout") => void;
 }
 
 export interface ActiveVoiceRecorder {
@@ -132,10 +276,12 @@ function stopStreamTracks(stream: MediaStream): void {
 }
 
 /**
- * Starts capturing microphone audio as 16 kHz mono PCM WAV (falling back to
- * MediaRecorder only when Web Audio API is unavailable).
+ * Starts capturing microphone audio as 16 kHz mono PCM WAV with real-time
+ * silence auto-stop (3.5s after speech) and live audio level callbacks.
  */
-export async function startVoiceRecording(): Promise<ActiveVoiceRecorder> {
+export async function startVoiceRecording(
+  callbacks?: VoiceRecordingCallbacks
+): Promise<ActiveVoiceRecorder> {
   if (
     typeof navigator === "undefined" ||
     !navigator.mediaDevices?.getUserMedia
@@ -154,9 +300,9 @@ export async function startVoiceRecording(): Promise<ActiveVoiceRecorder> {
 
   const AudioCtx =
     typeof window !== "undefined"
-      ? (window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext })
-            .webkitAudioContext)
+      ? window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext
       : undefined;
 
   if (AudioCtx) {
@@ -171,20 +317,39 @@ export async function startVoiceRecording(): Promise<ActiveVoiceRecorder> {
     silentGain.gain.value = 0;
 
     const chunks: Float32Array[] = [];
+    const tracker = createSilenceTracker({ startedAtMs: Date.now() });
     let peakAmplitude = 0;
+    let hadSpeech = false;
     let closed = false;
+    let autoStopTriggered = false;
 
     processor.onaudioprocess = (event) => {
       if (closed) return;
       const channel = event.inputBuffer.getChannelData(0);
       const copy = new Float32Array(channel.length);
+      let sumSq = 0;
       for (let i = 0; i < channel.length; i++) {
         const v = channel[i];
         copy[i] = v;
+        sumSq += v * v;
         const abs = Math.abs(v);
         if (abs > peakAmplitude) peakAmplitude = abs;
       }
       chunks.push(copy);
+
+      const rms = Math.sqrt(sumSq / Math.max(1, channel.length));
+      const status = tracker.update(rms, Date.now());
+      if (status.hasSpeech) hadSpeech = true;
+
+      callbacks?.onLevel?.(status.level);
+      callbacks?.onSilenceProgress?.(status.silenceProgress);
+
+      if (status.shouldAutoStop && !autoStopTriggered) {
+        autoStopTriggered = true;
+        callbacks?.onAutoStop?.(
+          status.isInitialTimeout ? "initial_timeout" : "silence"
+        );
+      }
     };
 
     source.connect(processor);
@@ -215,11 +380,13 @@ export async function startVoiceRecording(): Promise<ActiveVoiceRecorder> {
           inputRate,
           TARGET_SAMPLE_RATE
         );
-        const wavBuffer = encodePcmToWav(downsampled, TARGET_SAMPLE_RATE);
+        const trimmed = trimAudioSilence(downsampled, TARGET_SAMPLE_RATE);
+        const wavBuffer = encodePcmToWav(trimmed, TARGET_SAMPLE_RATE);
         return {
           blob: new Blob([wavBuffer], { type: "audio/wav" }),
           filename: "jarvis-command.wav",
           peakAmplitude,
+          hadSpeech,
         };
       },
       cancel: () => {
@@ -257,6 +424,7 @@ export async function startVoiceRecording(): Promise<ActiveVoiceRecorder> {
               ? "jarvis-command.m4a"
               : "jarvis-command.webm",
             peakAmplitude: blob.size > 0 ? 1 : 0,
+            hadSpeech: blob.size > 0,
           });
         };
         if (recorder.state !== "inactive") {
@@ -267,6 +435,7 @@ export async function startVoiceRecording(): Promise<ActiveVoiceRecorder> {
             blob: new Blob(chunks, { type: mimeType || "audio/webm" }),
             filename: "jarvis-command.webm",
             peakAmplitude: 0,
+            hadSpeech: false,
           });
         }
       }),

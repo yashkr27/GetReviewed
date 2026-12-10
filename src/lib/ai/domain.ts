@@ -217,6 +217,103 @@ export async function loadManagerEmployeeReview(
   };
 }
 
+export async function insertManagerReview(params: {
+  supabase: SupabaseClient;
+  managerId: string;
+  employeeId: string;
+  month: string;
+  scores: Review["scores"];
+  feedback: string;
+}): Promise<
+  | { ok: true; review: Review }
+  | { ok: false; reason: "duplicate"; existingReview: Review }
+  | { ok: false; reason: "closed" | "forbidden" | "unavailable" }
+> {
+  const monthDate = toMonthStartDate(params.month);
+
+  const { data: insertedRow, error: insertError } = await params.supabase
+    .from("reviews")
+    .insert({
+      employee_id: params.employeeId,
+      manager_id: params.managerId,
+      review_month: monthDate,
+      output_quality: params.scores.outputQuality,
+      attendance: params.scores.attendance,
+      teamwork: params.scores.teamwork,
+      feedback: params.feedback,
+    })
+    .select(REVIEW_COLUMNS)
+    .single();
+
+  if (insertError) {
+    if (insertError.code === "23505") {
+      const { data: raceRow } = await params.supabase
+        .from("reviews")
+        .select(REVIEW_COLUMNS)
+        .eq("employee_id", params.employeeId)
+        .eq("review_month", monthDate)
+        .maybeSingle();
+      if (raceRow) {
+        return {
+          ok: false,
+          reason: "duplicate",
+          existingReview: toApiReview(raceRow as ReviewRow),
+        };
+      }
+      return { ok: false, reason: "unavailable" };
+    }
+    if (insertError.code === "42501") {
+      return { ok: false, reason: "forbidden" };
+    }
+    return { ok: false, reason: "unavailable" };
+  }
+
+  if (!insertedRow) {
+    return { ok: false, reason: "unavailable" };
+  }
+
+  return { ok: true, review: toApiReview(insertedRow as ReviewRow) };
+}
+
+export async function updateManagerReview(params: {
+  supabase: SupabaseClient;
+  employeeId: string;
+  month: string;
+  scores: Review["scores"];
+  feedback: string;
+}): Promise<
+  | { ok: true; review: Review }
+  | { ok: false; reason: "not_found" | "closed" | "forbidden" | "unavailable" }
+> {
+  const monthDate = toMonthStartDate(params.month);
+
+  const { data: updatedRow, error: updateError } = await params.supabase
+    .from("reviews")
+    .update({
+      output_quality: params.scores.outputQuality,
+      attendance: params.scores.attendance,
+      teamwork: params.scores.teamwork,
+      feedback: params.feedback,
+    })
+    .eq("employee_id", params.employeeId)
+    .eq("review_month", monthDate)
+    .select(REVIEW_COLUMNS)
+    .maybeSingle();
+
+  if (updateError) {
+    if (updateError.code === "42501") {
+      return { ok: false, reason: "forbidden" };
+    }
+    return { ok: false, reason: "unavailable" };
+  }
+
+  if (!updatedRow) {
+    return { ok: false, reason: "not_found" };
+  }
+
+  return { ok: true, review: toApiReview(updatedRow as ReviewRow) };
+}
+
 export async function loadEmployeeHistory(
   supabase: SupabaseClient,
   employeeId: string,

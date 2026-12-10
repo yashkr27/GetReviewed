@@ -6,12 +6,14 @@ import {
   buildEmployeeTrendSummary,
   extractMonthTokensFromText,
   getMetricLabel,
+  insertManagerReview,
   loadEmployeeHistory,
   loadManagerEmployeeReview,
   loadManagerSnapshot,
   resolveEmployeeByName,
   resolveEmployeeMonth,
   resolveManagerMonth,
+  updateManagerReview,
 } from "./domain";
 import { getAiProvider, type AiProvider, type ModelIntentResult } from "./provider";
 import {
@@ -274,15 +276,43 @@ async function runManagerTurn(args: RoleTurnArgs): Promise<AssistantResponse> {
   }
   const snapshot = snapshotRes.data;
 
-  // Deterministic S-03 guard for standalone submit/save
+  // Standalone submit/save: complete the active open draft if all fields are ready
   if (isPureSubmitCommand(cleanedMessage)) {
-    return {
-      kind: "answer",
-      code: "unsupported",
-      message:
-        "Jarvis prepares drafts only so you keep final control. Review your scores and feedback, then click Submit review (or Save changes when editing).",
-      sessionToken: nextSessionToken(),
-    };
+    const targetId = viewState?.selectedEmployeeId ?? priorSession?.lastEmployeeId;
+    const emp = targetId
+      ? snapshot.assignedEmployees.find((e) => e.id === targetId)
+      : undefined;
+    if (!emp) {
+      return {
+        kind: "answer",
+        code: "no_record",
+        message: "Open a pending or editable current-cycle review first, or name the employee whose review you want to save.",
+        sessionToken: nextSessionToken(),
+      };
+    }
+    if (snapshot.selectedMonth < currentMonth) {
+      return {
+        kind: "answer",
+        code: "read_only",
+        sourceMonth: snapshot.selectedMonth,
+        message: `${formatMonthLong(snapshot.selectedMonth)} is a past cycle and cannot be modified.`,
+        sessionToken: nextSessionToken(),
+      };
+    }
+    return finalizeManagerDraftUpdate({
+      profile,
+      supabase,
+      employeeId: emp.id,
+      employeeName: emp.displayName,
+      month: currentMonth,
+      patch: {},
+      isEditRequest: Boolean(viewState?.isEditing),
+      viewState,
+      priorSession,
+      nextSessionToken,
+      now,
+      forceSubmitDraft: true,
+    });
   }
 
   // 1. Resolve an active, session-bound clarification token (S-06, T03, T05, T08, T14)
@@ -1055,8 +1085,9 @@ async function handleManagerDraftPatch(params: {
     };
   }
 
-  // 2. Collect valid patch fields and detect repairable issues (M-10, M-11, T06)
+  // 2. Collect valid patch fields, relative deltas, and detect repairable issues (M-10, M-11, T06)
   const patch: DraftPatch = {};
+  const scoreDeltas: Partial<Record<ScoreFieldKey, number>> = {};
   let invalidScoreField: ScoreFieldKey | undefined;
   let invalidScoreVal: number | undefined;
   let feedbackScoreConfusion = intent.invalidScoreField === "feedback";
@@ -1071,6 +1102,20 @@ async function handleManagerDraftPatch(params: {
       } else {
         invalidScoreField = key;
         invalidScoreVal = raw;
+      }
+    }
+  }
+
+  if (intent.scoreDeltas) {
+    for (const key of SCORE_KEYS) {
+      const delta = intent.scoreDeltas[key];
+      if (
+        typeof delta === "number" &&
+        Number.isInteger(delta) &&
+        delta !== 0 &&
+        patch[key] === undefined
+      ) {
+        scoreDeltas[key] = delta;
       }
     }
   }
@@ -1168,6 +1213,7 @@ async function handleManagerDraftPatch(params: {
         month: currentMonth,
         intent: "draft_patch",
         patch,
+        ...(Object.keys(scoreDeltas).length > 0 ? { scoreDeltas } : {}),
         isEditRequest: Boolean(intent.isEditRequest),
       },
       now
@@ -1369,6 +1415,7 @@ async function handleManagerDraftPatch(params: {
     employeeName: targetEmp.displayName,
     month: currentMonth,
     patch,
+    scoreDeltas: Object.keys(scoreDeltas).length > 0 ? scoreDeltas : undefined,
     isEditRequest: Boolean(intent.isEditRequest),
     viewState,
     priorSession,
@@ -1384,12 +1431,14 @@ async function finalizeManagerDraftUpdate(params: {
   employeeName: string;
   month: string;
   patch: DraftPatch;
+  scoreDeltas?: Partial<Record<ScoreFieldKey, number>>;
   isEditRequest: boolean;
   viewState?: AssistantRequest["viewState"];
   priorSession?: SessionContextPayload | null;
   nextSessionToken: RoleTurnArgs["nextSessionToken"];
   now: Date;
   bypassStaleCheck?: boolean;
+  forceSubmitDraft?: boolean;
 }): Promise<AssistantResponse> {
   const {
     profile,
@@ -1398,12 +1447,14 @@ async function finalizeManagerDraftUpdate(params: {
     employeeName,
     month,
     patch,
+    scoreDeltas,
     isEditRequest,
     viewState,
     priorSession,
     nextSessionToken,
     now,
     bypassStaleCheck = false,
+    forceSubmitDraft = false,
   } = params;
 
   // Always verify live DB assignment & publication state (M-12)
@@ -1432,6 +1483,7 @@ async function finalizeManagerDraftUpdate(params: {
   if (
     !bypassStaleCheck &&
     !isEditRequest &&
+    !forceSubmitDraft &&
     record.status === "submitted" &&
     viewState?.selectedEmployeeId === employeeId &&
     viewState.activeReviewStatus === "pending"
@@ -1445,14 +1497,15 @@ async function finalizeManagerDraftUpdate(params: {
         employeeName,
         month,
         patch,
+        ...(scoreDeltas ? { scoreDeltas } : {}),
       },
       now
     );
     return {
       kind: "clarification",
-      question: `${employeeName}'s ${formatMonthLong(month)} review was already published in another session. Would you like to switch into edit mode against the published review with your changes?`,
+      question: `${employeeName}'s ${formatMonthLong(month)} review was already published in another session. Would you like me to update the published review with your changes?`,
       choices: [
-        { label: "Switch to edit mode", value: "yes" },
+        { label: "Yes, update published review", value: "yes" },
         { label: "Keep published review", value: "no" },
       ],
       clarificationToken: token,
@@ -1464,33 +1517,292 @@ async function finalizeManagerDraftUpdate(params: {
     };
   }
 
-  const mode: "create" | "edit" =
-    record.status === "submitted" ? "edit" : "create";
-  const hasFields = Object.keys(patch).length > 0;
-  const patchSummary = hasFields ? describePatch(patch) : "";
+  const sameActiveEmployee =
+    viewState?.selectedEmployeeId === employeeId &&
+    (viewState?.selectedMonth ?? month) === month;
+  const activeDraft = sameActiveEmployee ? viewState?.activeDraft : undefined;
+
+  // Resolve any relative score deltas ("bump up", "bump down")
+  const resolvedPatch: DraftPatch = { ...patch };
+  if (scoreDeltas) {
+    for (const key of SCORE_KEYS) {
+      const delta = scoreDeltas[key];
+      if (delta === undefined || resolvedPatch[key] !== undefined) continue;
+      const baseScore =
+        record.status === "submitted" && record.review
+          ? record.review.scores[key]
+          : activeDraft?.[key] ?? null;
+      if (baseScore === null || baseScore === undefined) {
+        return {
+          kind: "answer",
+          message: `${employeeName} doesn't have a ${getMetricLabel(key)} score yet. Tell me the score from 1 to 5 you'd like to set.`,
+          sessionToken: nextSessionToken({
+            lastEmployeeId: employeeId,
+            lastEmployeeName: employeeName,
+            lastMonth: month,
+            lastField: key,
+          }),
+        };
+      }
+      const nextScore = baseScore + delta;
+      if (nextScore > 5) {
+        return {
+          kind: "answer",
+          sourceMonth: month,
+          message: `${employeeName}'s ${getMetricLabel(key)} is already 5/5 (the maximum score).`,
+          sessionToken: nextSessionToken({
+            lastEmployeeId: employeeId,
+            lastEmployeeName: employeeName,
+            lastMonth: month,
+            lastField: key,
+          }),
+        };
+      }
+      if (nextScore < 1) {
+        return {
+          kind: "answer",
+          sourceMonth: month,
+          message: `${employeeName}'s ${getMetricLabel(key)} is already 1/5 (the minimum score).`,
+          sessionToken: nextSessionToken({
+            lastEmployeeId: employeeId,
+            lastEmployeeName: employeeName,
+            lastMonth: month,
+            lastField: key,
+          }),
+        };
+      }
+      resolvedPatch[key] = nextScore;
+    }
+  }
+
+  const hasFields = Object.keys(resolvedPatch).length > 0;
   const updatedLastField = inferLastFieldFromPatch(
-    patch,
+    resolvedPatch,
     priorSession?.lastField
   );
 
-  const message =
-    mode === "edit"
-      ? hasFields
-        ? `Opened edit mode for ${employeeName} (${formatMonthLong(month)}) with unsaved changes: ${patchSummary}. Click Save changes to publish or Cancel to keep the saved review.`
-        : `Opened edit mode for ${employeeName}'s ${formatMonthLong(month)} review against its published values. Make your updates and click Save changes or Cancel.`
-      : hasFields
-        ? `Prepared draft for ${employeeName} (${formatMonthLong(month)}): ${patchSummary}. Review and click Submit review when ready.`
-        : `Opened ${employeeName}'s pending form for ${formatMonthLong(month)}.`;
+  // COMPLETE ACTION 1: Current-cycle submitted review -> persist UPDATE directly!
+  if (record.status === "submitted" && record.review) {
+    const existing = record.review;
+    const baseFeedback =
+      forceSubmitDraft && activeDraft?.feedback !== undefined
+        ? activeDraft.feedback
+        : existing.feedback;
+    const finalScores: Review["scores"] = {
+      outputQuality:
+        resolvedPatch.outputQuality ??
+        (forceSubmitDraft && isValidScoreInt(activeDraft?.outputQuality)
+          ? activeDraft.outputQuality
+          : existing.scores.outputQuality),
+      attendance:
+        resolvedPatch.attendance ??
+        (forceSubmitDraft && isValidScoreInt(activeDraft?.attendance)
+          ? activeDraft.attendance
+          : existing.scores.attendance),
+      teamwork:
+        resolvedPatch.teamwork ??
+        (forceSubmitDraft && isValidScoreInt(activeDraft?.teamwork)
+          ? activeDraft.teamwork
+          : existing.scores.teamwork),
+    };
+    const finalFeedback =
+      resolvedPatch.feedback !== undefined
+        ? resolvedPatch.feedbackMode === "append"
+          ? `${existing.feedback.trim()} ${resolvedPatch.feedback}`.trim()
+          : resolvedPatch.feedback
+        : baseFeedback;
+
+    if (!hasFields && !forceSubmitDraft) {
+      return {
+        kind: "draft_update",
+        employeeId,
+        employeeName,
+        month,
+        mode: "edit",
+        expectedStatus: record.status,
+        patch: resolvedPatch,
+        baseReview: existing,
+        message: `Opened ${employeeName}'s ${formatMonthLong(month)} review in edit mode. Tell me what score or feedback to change and I'll save it right away.`,
+        sessionToken: nextSessionToken({
+          lastEmployeeId: employeeId,
+          lastEmployeeName: employeeName,
+          lastMonth: month,
+          lastField: updatedLastField,
+          lastRecordRef: { employeeId, employeeName, month },
+        }),
+      };
+    }
+
+    if (!/\S/.test(finalFeedback) || finalFeedback.length > 500) {
+      return {
+        kind: "answer",
+        message:
+          "Written feedback must be non-empty and within 500 characters before saving.",
+        sessionToken: nextSessionToken({
+          lastEmployeeId: employeeId,
+          lastEmployeeName: employeeName,
+          lastMonth: month,
+        }),
+      };
+    }
+
+    const updateRes = await updateManagerReview({
+      supabase,
+      employeeId,
+      month,
+      scores: finalScores,
+      feedback: finalFeedback,
+    });
+
+    if (!updateRes.ok) {
+      if (updateRes.reason === "closed") {
+        return {
+          kind: "answer",
+          code: "read_only",
+          sourceMonth: month,
+          message: `${formatMonthLong(month)} has closed and is read-only.`,
+          sessionToken: nextSessionToken(),
+        };
+      }
+      return {
+        kind: "answer",
+        message: `Could not save the update for ${employeeName} right now. Your previous published review is unchanged — try again.`,
+        sessionToken: nextSessionToken({
+          lastEmployeeId: employeeId,
+          lastEmployeeName: employeeName,
+          lastMonth: month,
+        }),
+      };
+    }
+
+    const saved = updateRes.review;
+    const summary = hasFields
+      ? describePatch(resolvedPatch)
+      : `Output Quality ${saved.scores.outputQuality}/5, Attendance ${saved.scores.attendance}/5, Teamwork ${saved.scores.teamwork}/5`;
+    return {
+      kind: "review_saved",
+      mode: "edit",
+      employeeId,
+      employeeName,
+      month,
+      review: saved,
+      message: `Saved! Updated ${employeeName}'s ${formatMonthLong(month)} review (${summary}).`,
+      sessionToken: nextSessionToken({
+        lastEmployeeId: employeeId,
+        lastEmployeeName: employeeName,
+        lastMonth: month,
+        lastField: updatedLastField,
+        lastRecordRef: { employeeId, employeeName, month },
+      }),
+    };
+  }
+
+  // COMPLETE ACTION 2: Current-cycle pending review -> auto-submit if all 4 required fields are valid!
+  const combinedOutputQuality =
+    resolvedPatch.outputQuality ??
+    (isValidScoreInt(activeDraft?.outputQuality)
+      ? activeDraft.outputQuality
+      : null);
+  const combinedAttendance =
+    resolvedPatch.attendance ??
+    (isValidScoreInt(activeDraft?.attendance) ? activeDraft.attendance : null);
+  const combinedTeamwork =
+    resolvedPatch.teamwork ??
+    (isValidScoreInt(activeDraft?.teamwork) ? activeDraft.teamwork : null);
+  const combinedFeedback =
+    resolvedPatch.feedback !== undefined
+      ? resolvedPatch.feedbackMode === "append" && activeDraft?.feedback?.trim()
+        ? `${activeDraft.feedback.trim()} ${resolvedPatch.feedback}`.trim()
+        : resolvedPatch.feedback
+      : (activeDraft?.feedback ?? "");
+
+  const allComplete =
+    isValidScoreInt(combinedOutputQuality) &&
+    isValidScoreInt(combinedAttendance) &&
+    isValidScoreInt(combinedTeamwork) &&
+    /\S/.test(combinedFeedback) &&
+    combinedFeedback.length <= 500;
+
+  if (allComplete && (hasFields || forceSubmitDraft)) {
+    const insertRes = await insertManagerReview({
+      supabase,
+      managerId: profile.id,
+      employeeId,
+      month,
+      scores: {
+        outputQuality: combinedOutputQuality,
+        attendance: combinedAttendance,
+        teamwork: combinedTeamwork,
+      },
+      feedback: combinedFeedback,
+    });
+
+    if (insertRes.ok) {
+      const saved = insertRes.review;
+      return {
+        kind: "review_saved",
+        mode: "create",
+        employeeId,
+        employeeName,
+        month,
+        review: saved,
+        message: `Submitted! Saved ${employeeName}'s ${formatMonthLong(month)} review (Output Quality ${saved.scores.outputQuality}/5, Attendance ${saved.scores.attendance}/5, Teamwork ${saved.scores.teamwork}/5).`,
+        sessionToken: nextSessionToken({
+          lastEmployeeId: employeeId,
+          lastEmployeeName: employeeName,
+          lastMonth: month,
+          lastField: updatedLastField,
+          lastRecordRef: { employeeId, employeeName, month },
+        }),
+      };
+    }
+
+    if (insertRes.reason === "duplicate") {
+      return {
+        kind: "answer",
+        sourceMonth: month,
+        message: `A review for ${employeeName} in ${formatMonthLong(month)} was already published. Ask me to edit or bump specific scores if you want to update it.`,
+        sessionToken: nextSessionToken({
+          lastEmployeeId: employeeId,
+          lastEmployeeName: employeeName,
+          lastMonth: month,
+        }),
+      };
+    }
+
+    return {
+      kind: "answer",
+      message: `Could not submit ${employeeName}'s review right now. Your draft entries are preserved — try again.`,
+      sessionToken: nextSessionToken({
+        lastEmployeeId: employeeId,
+        lastEmployeeName: employeeName,
+        lastMonth: month,
+      }),
+    };
+  }
+
+  // Partial new review: fill what we have and tell manager exactly what's still needed to auto-submit
+  const missingFields: string[] = [];
+  if (!isValidScoreInt(combinedOutputQuality)) missingFields.push("Output Quality");
+  if (!isValidScoreInt(combinedAttendance)) missingFields.push("Attendance");
+  if (!isValidScoreInt(combinedTeamwork)) missingFields.push("Teamwork");
+  if (!/\S/.test(combinedFeedback)) missingFields.push("written feedback");
+
+  const patchSummary = hasFields ? describePatch(resolvedPatch) : "";
+  const message = hasFields
+    ? `Updated ${employeeName}'s draft (${patchSummary}). Tell me ${missingFields.join(", ")} and I'll submit the review automatically.`
+    : missingFields.length > 0
+      ? `Opened ${employeeName}'s ${formatMonthLong(month)} review. Tell me ${missingFields.join(", ")} to save and submit it.`
+      : `Opened ${employeeName}'s pending form for ${formatMonthLong(month)}.`;
 
   return {
     kind: "draft_update",
     employeeId,
     employeeName,
     month,
-    mode,
+    mode: "create",
     expectedStatus: record.status,
-    patch,
-    ...(mode === "edit" && record.review ? { baseReview: record.review } : {}),
+    patch: resolvedPatch,
     message,
     sessionToken: nextSessionToken({
       lastEmployeeId: employeeId,
@@ -1589,6 +1901,7 @@ async function resolveManagerClarification(
       employeeName: empRes.employee.displayName,
       month: pending.month ?? currentMonth,
       patch: pending.patch ?? {},
+      scoreDeltas: pending.scoreDeltas,
       isEditRequest: Boolean(pending.isEditRequest),
       viewState,
       nextSessionToken,
@@ -1600,7 +1913,7 @@ async function resolveManagerClarification(
     if (isNegative(reply)) {
       return {
         kind: "answer",
-        message: "Cancelled — no draft changes were applied.",
+        message: "Cancelled — no changes were applied.",
         sessionToken: nextSessionToken(),
       };
     }
@@ -1612,6 +1925,7 @@ async function resolveManagerClarification(
         employeeName: pending.employeeName,
         month: pending.month,
         patch: pending.patch,
+        scoreDeltas: pending.scoreDeltas,
         isEditRequest: false,
         viewState,
         nextSessionToken,
@@ -1637,6 +1951,7 @@ async function resolveManagerClarification(
         employeeName: pending.employeeName,
         month: pending.month,
         patch: pending.patch,
+        scoreDeltas: pending.scoreDeltas,
         isEditRequest: true,
         viewState,
         nextSessionToken,
