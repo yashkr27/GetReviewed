@@ -750,4 +750,140 @@ describe("Jarvis manager acceptance checks (T01–T08)", () => {
       expect(confirmed.review.scores.teamwork).toBe(5);
     }
   });
+
+  it("matches phonetic voice spellings ('Neil Bose' -> 'Neel Bose'), retains scores on unmatched names, and surfaces 42501 migration guidance", async () => {
+    const { profiles, reviews } = buildStandardFixtures();
+    const neelId = "00000000-0000-4000-8000-000000000077";
+    profiles.push({
+      id: neelId,
+      display_name: "Neel Bose",
+      role: "employee",
+      manager_id: MANAGER_ID,
+    });
+    reviews.push({
+      employee_id: neelId,
+      manager_id: MANAGER_ID,
+      review_month: "2026-12-01",
+      output_quality: 3,
+      attendance: 4,
+      teamwork: 3,
+      feedback: "Met expectations on core tickets.",
+      submitted_at: "2026-12-09T10:00:00Z",
+    });
+
+    const supabase = createFakeSupabase(profiles, reviews);
+
+    // 1. Phonetic match on turn 1: "Neil Bose" -> "Neel Bose" saves immediately!
+    const phoneticRes = await runAssistantTurn({
+      profile: MANAGER_PROFILE,
+      supabase,
+      request: {
+        message:
+          "Can you open Neil Bose's review for December and give him one in output quality, three in teamwork?",
+      },
+      now: FIXED_DEC_NOW,
+      provider: makeMockProvider(() => ({
+        tool: "prepare_draft_patch",
+        employeeQuery: "Neil Bose",
+        monthRef: "December",
+        scores: { outputQuality: 1, teamwork: 3 },
+      })),
+    });
+
+    expect(phoneticRes.kind).toBe("review_saved");
+    if (phoneticRes.kind === "review_saved") {
+      expect(phoneticRes.employeeName).toBe("Neel Bose");
+      expect(phoneticRes.review.scores).toEqual({
+        outputQuality: 1,
+        attendance: 4,
+        teamwork: 3,
+      });
+    }
+
+    // 2. Unmatched garbled name retains dictated scores across clarification
+    const unmatched = await runAssistantTurn({
+      profile: MANAGER_PROFILE,
+      supabase,
+      request: {
+        message: "Give Zyxel Qwerty 2 in attendance and 5 in teamwork.",
+      },
+      now: FIXED_DEC_NOW,
+      provider: makeMockProvider(() => ({
+        tool: "prepare_draft_patch",
+        employeeQuery: "Zyxel Qwerty",
+        scores: { attendance: 2, teamwork: 5 },
+      })),
+    });
+
+    expect(unmatched.kind).toBe("clarification");
+    if (unmatched.kind !== "clarification") return;
+
+    const resolvedAfterName = await runAssistantTurn({
+      profile: MANAGER_PROFILE,
+      supabase,
+      request: {
+        message: "Neel Bose",
+        clarificationToken: unmatched.clarificationToken,
+      },
+      now: FIXED_DEC_NOW,
+      provider: makeMockProvider(() => ({ tool: "clarify" })),
+    });
+    expect(resolvedAfterName.kind).toBe("review_saved");
+    if (resolvedAfterName.kind === "review_saved") {
+      expect(resolvedAfterName.employeeName).toBe("Neel Bose");
+      expect(resolvedAfterName.review.scores).toEqual({
+        outputQuality: 1,
+        attendance: 2,
+        teamwork: 5,
+      });
+    }
+
+    // 3. Postgres 42501 permission denied surfaces actionable 0002 migration message
+    const baseSb = createFakeSupabase(profiles, reviews);
+    const deniedUpdateSupabase = {
+      from(table: string) {
+        const orig = baseSb.from(table) as unknown as Record<string, unknown>;
+        if (table !== "reviews") return orig;
+        return {
+          ...orig,
+          update: () => ({
+            eq: () => ({
+              eq: () => ({
+                select: () => ({
+                  maybeSingle: async () => ({
+                    data: null,
+                    error: {
+                      code: "42501",
+                      message: "permission denied for table reviews",
+                    },
+                  }),
+                }),
+              }),
+            }),
+          }),
+        };
+      },
+    } as unknown as SupabaseClient;
+
+    const deniedRes = await runAssistantTurn({
+      profile: MANAGER_PROFILE,
+      supabase: deniedUpdateSupabase,
+      request: {
+        message: "Edit Neel Bose's review to give 1 in output quality.",
+      },
+      now: FIXED_DEC_NOW,
+      provider: makeMockProvider(() => ({
+        tool: "prepare_draft_patch",
+        employeeQuery: "Neel Bose",
+        scores: { outputQuality: 1 },
+        isEditRequest: true,
+      })),
+    });
+    expect(deniedRes.kind).toBe("answer");
+    if (deniedRes.kind === "answer") {
+      expect(deniedRes.message).toContain(
+        "0002_allow_current_cycle_review_edits.sql"
+      );
+    }
+  });
 });

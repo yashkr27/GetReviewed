@@ -283,7 +283,15 @@ export async function updateManagerReview(params: {
   feedback: string;
 }): Promise<
   | { ok: true; review: Review }
-  | { ok: false; reason: "not_found" | "closed" | "forbidden" | "unavailable" }
+  | {
+      ok: false;
+      reason:
+        | "not_found"
+        | "closed"
+        | "forbidden"
+        | "migration_required"
+        | "unavailable";
+    }
 > {
   const monthDate = toMonthStartDate(params.month);
 
@@ -302,6 +310,10 @@ export async function updateManagerReview(params: {
 
   if (updateError) {
     if (updateError.code === "42501") {
+      const msg = (updateError.message ?? "").toLowerCase();
+      if (msg.includes("permission denied")) {
+        return { ok: false, reason: "migration_required" };
+      }
       return { ok: false, reason: "forbidden" };
     }
     return { ok: false, reason: "unavailable" };
@@ -341,6 +353,41 @@ export type EmployeeResolution =
   | { kind: "ambiguous"; matches: AssignedEmployee[] }
   | { kind: "not_found" };
 
+function toPhoneticKey(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, "")
+    .replace(/ph/g, "f")
+    .replace(/ck/g, "k")
+    .replace(/w/g, "v")
+    .replace(/(?:ee|ei|ie|ea|ey|iy|y)/g, "i")
+    .replace(/(?:oo|ou)/g, "u")
+    .replace(/aa/g, "a")
+    .replace(/([a-z])\1+/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+
+  let prev = new Array<number>(b.length + 1);
+  let curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[b.length];
+}
+
 export function resolveEmployeeByName(
   employees: AssignedEmployee[],
   rawQuery: string
@@ -359,7 +406,7 @@ export function resolveEmployeeByName(
   if (exact.length === 1) return { kind: "matched", employee: exact[0] };
   if (exact.length > 1) return { kind: "ambiguous", matches: exact };
 
-  // 2. Exact first name match (or last name match)
+  // 2. Exact first name match (or exact last name match for single-word queries)
   const firstMatches = employees.filter((e) => {
     const parts = e.displayName.toLowerCase().split(/\s+/);
     return parts[0] === normalized;
@@ -371,7 +418,18 @@ export function resolveEmployeeByName(
     return { kind: "ambiguous", matches: firstMatches };
   }
 
-  // 3. Partial / token match
+  const lastMatches = employees.filter((e) => {
+    const parts = e.displayName.toLowerCase().split(/\s+/);
+    return parts.length > 1 && parts[parts.length - 1] === normalized;
+  });
+  if (lastMatches.length === 1) {
+    return { kind: "matched", employee: lastMatches[0] };
+  }
+  if (lastMatches.length > 1) {
+    return { kind: "ambiguous", matches: lastMatches };
+  }
+
+  // 3. Partial / substring match
   const partialMatches = employees.filter((e) =>
     e.displayName.toLowerCase().includes(normalized)
   );
@@ -382,7 +440,105 @@ export function resolveEmployeeByName(
     return { kind: "ambiguous", matches: partialMatches };
   }
 
+  // 4. Phonetic match (handles voice spellings like "Neil Bose" -> "Neel Bose", "Arav" -> "Aarav")
+  const queryPhonetic = toPhoneticKey(normalized);
+  if (queryPhonetic.length >= 2) {
+    const phoneticFull = employees.filter(
+      (e) => toPhoneticKey(e.displayName) === queryPhonetic
+    );
+    if (phoneticFull.length === 1) {
+      return { kind: "matched", employee: phoneticFull[0] };
+    }
+    if (phoneticFull.length > 1) {
+      return { kind: "ambiguous", matches: phoneticFull };
+    }
+
+    const phoneticToken = employees.filter((e) =>
+      e.displayName
+        .split(/\s+/)
+        .some((part) => toPhoneticKey(part) === queryPhonetic)
+    );
+    if (phoneticToken.length === 1) {
+      return { kind: "matched", employee: phoneticToken[0] };
+    }
+    if (phoneticToken.length > 1) {
+      return { kind: "ambiguous", matches: phoneticToken };
+    }
+  }
+
+  // 5. Bounded Levenshtein edit distance fallback (handles 1-letter transcription typos)
+  const queryTokens = normalized.split(/\s+/).filter(Boolean);
+  const fuzzyMatches = employees.filter((e) => {
+    const empLower = e.displayName.toLowerCase();
+    const empTokens = empLower.split(/\s+/).filter(Boolean);
+
+    if (queryTokens.length === 1 && normalized.length >= 4) {
+      return empTokens.some(
+        (t) => t.length >= 4 && levenshteinDistance(t, normalized) <= 1
+      );
+    }
+
+    if (queryTokens.length >= 2 && queryTokens.length === empTokens.length) {
+      const allClose = queryTokens.every(
+        (qt, idx) =>
+          toPhoneticKey(qt) === toPhoneticKey(empTokens[idx]) ||
+          levenshteinDistance(qt, empTokens[idx]) <= 1
+      );
+      if (allClose) return true;
+    }
+
+    if (normalized.length >= 6 && levenshteinDistance(empLower, normalized) <= 2) {
+      const lastQuery = queryTokens[queryTokens.length - 1];
+      const lastEmp = empTokens[empTokens.length - 1];
+      if (
+        lastQuery &&
+        lastEmp &&
+        (toPhoneticKey(lastQuery) === toPhoneticKey(lastEmp) ||
+          levenshteinDistance(lastQuery, lastEmp) <= 1)
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  });
+
+  if (fuzzyMatches.length === 1) {
+    return { kind: "matched", employee: fuzzyMatches[0] };
+  }
+  if (fuzzyMatches.length > 1) {
+    return { kind: "ambiguous", matches: fuzzyMatches };
+  }
+
   return { kind: "not_found" };
+}
+
+export function findClosestEmployees(
+  employees: AssignedEmployee[],
+  rawQuery: string,
+  limit = 4
+): AssignedEmployee[] {
+  const queryPhonetic = toPhoneticKey(rawQuery);
+  const queryTokens = queryPhonetic.split(/\s+/).filter(Boolean);
+  if (queryTokens.length === 0) return [];
+
+  const scored = employees
+    .map((emp) => {
+      const empPhonetic = toPhoneticKey(emp.displayName);
+      const empTokens = empPhonetic.split(/\s+/).filter(Boolean);
+      let bestDist = levenshteinDistance(empPhonetic, queryPhonetic);
+      for (const qt of queryTokens) {
+        for (const et of empTokens) {
+          const d = levenshteinDistance(et, qt);
+          if (d < bestDist) bestDist = d;
+        }
+      }
+      return { emp, bestDist };
+    })
+    .filter((x) => x.bestDist <= 2)
+    .sort((a, b) => a.bestDist - b.bestDist);
+
+  return scored.slice(0, limit).map((x) => x.emp);
 }
 
 const MONTH_NAME_TO_NUMBER: Record<string, number> = {

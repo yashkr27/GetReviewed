@@ -632,12 +632,37 @@ describe("Jarvis employee & shared acceptance checks (T09–T16)", () => {
     );
     expect(bigRes.status).toBe(413);
 
-    // Silence -> 200 { transcript: "", noSpeech: true }
+    // Silence -> 200 { transcript: "", noSpeech: true } AND manager gets roster vocabulary hints
+    const transcribeSpy = vi.fn(async () => ({
+      transcript: "",
+      noSpeech: true,
+    }));
     setAiProviderForTests({
-      transcribeAudio: async () => ({ transcript: "", noSpeech: true }),
+      transcribeAudio: transcribeSpy,
       interpretIntent: async () => ({ tool: "clarify" }),
       generateCoaching: async () => "",
     });
+    const fakeMgrSbForHints = createEmployeeSupabase(
+      [],
+      [
+        {
+          id: MANAGER_PROFILE.id,
+          display_name: MANAGER_PROFILE.displayName,
+          role: "manager",
+          manager_id: null,
+        },
+        {
+          id: "00000000-0000-4000-8000-000000000015",
+          display_name: "Neel Bose",
+          role: "employee",
+          manager_id: MANAGER_PROFILE.id,
+        },
+      ]
+    );
+    mockUserFrom.mockImplementation((table: string) =>
+      fakeMgrSbForHints.from(table)
+    );
+
     const silentForm = new FormData();
     silentForm.append(
       "audio",
@@ -654,6 +679,11 @@ describe("Jarvis employee & shared acceptance checks (T09–T16)", () => {
     );
     expect(silentRes.status).toBe(200);
     expect(await silentRes.json()).toEqual({ transcript: "", noSpeech: true });
+    expect(transcribeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        vocabularyHints: ["Neel Bose"],
+      })
+    );
 
     // Provider timeout on /api/ai/assistant -> 504
     setAiProviderForTests({

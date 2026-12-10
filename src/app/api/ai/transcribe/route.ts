@@ -78,11 +78,28 @@ export async function POST(request: Request) {
   }
 
   try {
+    let vocabularyHints: string[] | undefined;
+    if (auth.profile.role === "manager") {
+      const { data: teamRows } = await auth.supabase
+        .from("profiles")
+        .select("display_name")
+        .eq("role", "employee")
+        .eq("manager_id", auth.profile.id);
+      if (Array.isArray(teamRows) && teamRows.length > 0) {
+        vocabularyHints = teamRows
+          .map((row) =>
+            typeof row.display_name === "string" ? row.display_name.trim() : ""
+          )
+          .filter(Boolean);
+      }
+    }
+
     const arrayBuffer = await file.arrayBuffer();
     const audioBase64 = Buffer.from(arrayBuffer).toString("base64");
     const result = await getAiProvider().transcribeAudio({
       audioBase64,
       mimeType: normalizedMime,
+      vocabularyHints,
     });
 
     return jsonNoStore(result, 200, auth.cookieHeaders ?? undefined);

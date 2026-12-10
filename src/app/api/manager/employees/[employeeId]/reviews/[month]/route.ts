@@ -322,6 +322,12 @@ export async function PUT(request: Request, context: RouteContext) {
       if (getCurrentKolkataMonth() !== month) {
         return closedCycle(auth.cookieHeaders ?? undefined);
       }
+      if ((updateError.message ?? "").toLowerCase().includes("permission denied")) {
+        return forbidden(
+          "Database update permission is missing for reviews. Apply supabase/migrations/0002_allow_current_cycle_review_edits.sql in your Supabase SQL Editor and retry.",
+          auth.cookieHeaders ?? undefined
+        );
+      }
       return forbidden(undefined, auth.cookieHeaders ?? undefined);
     }
     return unavailable(undefined, auth.cookieHeaders ?? undefined);

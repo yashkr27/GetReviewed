@@ -5,6 +5,7 @@ import type { Review, SessionProfile } from "../types";
 import {
   buildEmployeeTrendSummary,
   extractMonthTokensFromText,
+  findClosestEmployees,
   getMetricLabel,
   insertManagerReview,
   loadEmployeeHistory,
@@ -1231,6 +1232,52 @@ async function handleManagerDraftPatch(params: {
   }
 
   if (empRes.kind === "not_found") {
+    const hasPendingChanges =
+      Object.keys(patch).length > 0 || Object.keys(scoreDeltas).length > 0;
+    if (hasPendingChanges && intent.employeeQuery?.trim()) {
+      const closest = findClosestEmployees(
+        snapshot.assignedEmployees,
+        intent.employeeQuery,
+        4
+      );
+      const token = createClarificationToken(
+        profile.id,
+        profile.role,
+        {
+          type: "choose_employee",
+          candidateEmployees: snapshot.assignedEmployees.map((e) => ({
+            id: e.id,
+            name: e.displayName,
+          })),
+          month: currentMonth,
+          intent: "draft_patch",
+          patch,
+          ...(Object.keys(scoreDeltas).length > 0 ? { scoreDeltas } : {}),
+          isEditRequest: Boolean(intent.isEditRequest),
+        },
+        now
+      );
+      const changeSummary =
+        Object.keys(patch).length > 0 ? ` (${describePatch(patch)})` : "";
+      return {
+        kind: "clarification",
+        question:
+          closest.length > 0
+            ? `I couldn't find "${intent.employeeQuery}" in your team. Which team member should receive these changes${changeSummary}?`
+            : `I couldn't find "${intent.employeeQuery}" in your assigned team. Reply with the team member's name and I'll apply your changes${changeSummary}.`,
+        ...(closest.length > 0
+          ? {
+              choices: closest.map((c) => ({
+                label: c.displayName,
+                value: c.displayName,
+              })),
+            }
+          : {}),
+        clarificationToken: token,
+        sessionToken: nextSessionToken(),
+      };
+    }
+
     return {
       kind: "answer",
       code: "no_record",
@@ -1662,6 +1709,17 @@ async function finalizeManagerDraftUpdate(params: {
           sourceMonth: month,
           message: `${formatMonthLong(month)} has closed and is read-only.`,
           sessionToken: nextSessionToken(),
+        };
+      }
+      if (updateRes.reason === "migration_required") {
+        return {
+          kind: "answer",
+          message: `Database update permission is missing for reviews. Run supabase/migrations/0002_allow_current_cycle_review_edits.sql in your Supabase SQL Editor, then try again. ${employeeName}'s previous published review is unchanged.`,
+          sessionToken: nextSessionToken({
+            lastEmployeeId: employeeId,
+            lastEmployeeName: employeeName,
+            lastMonth: month,
+          }),
         };
       }
       return {

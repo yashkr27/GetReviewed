@@ -82,6 +82,7 @@ export interface AiProvider {
   transcribeAudio(params: {
     audioBase64: string;
     mimeType: string;
+    vocabularyHints?: string[];
   }): Promise<TranscribeResponse>;
   interpretIntent(input: InterpretIntentInput): Promise<ModelIntentResult>;
   generateCoaching(input: CoachingInput): Promise<string>;
@@ -285,6 +286,7 @@ function buildManagerSystemInstruction(input: InterpretIntentInput): string {
     "",
     "Rules:",
     "- Never invent scores or feedback the manager did not explicitly state.",
+    "- If the spoken employee name is a phonetic or spelling variant of an assigned employee (for example, 'Neil Bose' -> 'Neel Bose', 'Pria' -> 'Priya'), output the exact matching spelling from Assigned employees in employeeQuery.",
     "- Preserve dictated feedback text verbatim aside from ordinary punctuation.",
     "- If user says 'give four on feedback', set tool='prepare_draft_patch' and invalidScoreField='feedback'.",
     "- If user dictates an out-of-range or fractional score like 6 or 3.5, pass it in scores or invalidScoreValue so the server can ask for repair.",
@@ -331,9 +333,14 @@ class GeminiAiProvider implements AiProvider {
   async transcribeAudio(params: {
     audioBase64: string;
     mimeType: string;
+    vocabularyHints?: string[];
   }): Promise<TranscribeResponse> {
     try {
       const { client, config } = this.createClient();
+      const hintsLine =
+        params.vocabularyHints && params.vocabularyHints.length > 0
+          ? ` Team member names to spell accurately when heard: ${params.vocabularyHints.join(", ")}.`
+          : "";
       const interaction = await client.interactions.create(
         {
           model: config.transcribeModel,
@@ -343,7 +350,8 @@ class GeminiAiProvider implements AiProvider {
             max_output_tokens: 256,
           },
           system_instruction:
-            "Transcribe spoken English commands verbatim for a workplace check-in app called Jarvis. Preserve employee names, month names, scores 1-5, and self-corrections. Output ONLY the raw transcript text with no quotes or commentary. Output literally NO_SPEECH only if the clip is silent or has zero recognizable words.",
+            "Transcribe spoken English commands verbatim for a workplace check-in app called Jarvis. Preserve employee names, month names, scores 1-5, and self-corrections. Output ONLY the raw transcript text with no quotes or commentary. Output literally NO_SPEECH only if the clip is silent or has zero recognizable words." +
+            hintsLine,
           input: [
             {
               type: "text",
