@@ -133,7 +133,6 @@ export default function ManagerDashboardPage() {
     message: string;
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [jarvisOpen, setJarvisOpen] = useState(false);
   const [viewRevision, setViewRevision] = useState(0);
   const [draftRevision, setDraftRevision] = useState(0);
   const [pickerFallbackHint, setPickerFallbackHint] = useState<string | null>(
@@ -144,7 +143,6 @@ export default function ManagerDashboardPage() {
   const cycleSelectRef = useRef<HTMLSelectElement | null>(null);
   const cycleHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const queueHeadingRef = useRef<HTMLHeadingElement | null>(null);
-  const jarvisTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -818,13 +816,7 @@ export default function ManagerDashboardPage() {
 
   return (
     <>
-      <AppHeader
-        role="manager"
-        displayName={displayName}
-        jarvisOpen={jarvisOpen}
-        onToggleJarvis={() => setJarvisOpen((prev) => !prev)}
-        jarvisTriggerRef={jarvisTriggerRef}
-      />
+      <AppHeader role="manager" displayName={displayName} />
       <main className="page-shell">
         <div className="page-header">
           <div>
@@ -1350,15 +1342,12 @@ export default function ManagerDashboardPage() {
       </main>
       <JarvisPanel
         role="manager"
-        open={jarvisOpen}
-        onClose={() => setJarvisOpen(false)}
         accountKey={`manager:${displayName}`}
         viewState={jarvisViewState}
         viewRevision={viewRevision}
         draftRevision={draftRevision}
         onExecuteNavigate={handleJarvisNavigate}
         onExecuteDraftUpdate={handleJarvisDraftUpdate}
-        triggerButtonRef={jarvisTriggerRef}
       />
     </>
   );

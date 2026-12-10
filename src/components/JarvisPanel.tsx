@@ -3,16 +3,29 @@
 import {
   FormEvent,
   KeyboardEvent,
-  RefObject,
+  PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import {
+  startVoiceRecording,
+  type ActiveVoiceRecorder,
+} from "@/lib/ai/audio-recorder";
+import {
   shouldApplyAssistantAction,
   type ClientRevisionSnapshot,
 } from "@/lib/ai/client-guards";
+import {
+  WIDGET_SIZE,
+  clampWidgetPosition,
+  computePopoverPlacement,
+  getDefaultWidgetPosition,
+  isDragGesture,
+  type Point2D,
+} from "@/lib/ai/floating-widget";
 import type {
   AssistantDraftUpdateResponse,
   AssistantNavigateResponse,
@@ -23,6 +36,7 @@ import type {
 } from "@/lib/ai/types";
 import { formatMonthLong } from "@/lib/format";
 import type { Role } from "@/lib/types";
+import { PencilRoboIcon } from "./PencilRoboIcon";
 
 export interface ActionExecutionResult {
   ok: boolean;
@@ -42,8 +56,6 @@ interface ChatMessage {
 
 interface JarvisPanelProps {
   role: Role;
-  open: boolean;
-  onClose: () => void;
   accountKey: string;
   viewState: AssistantViewState;
   viewRevision: number;
@@ -54,7 +66,6 @@ interface JarvisPanelProps {
   onExecuteDraftUpdate?: (
     action: AssistantDraftUpdateResponse
   ) => Promise<ActionExecutionResult>;
-  triggerButtonRef?: RefObject<HTMLButtonElement | null>;
 }
 
 const MANAGER_QUICK_PROMPTS = [
@@ -71,55 +82,81 @@ const EMPLOYEE_QUICK_PROMPTS = [
   "Show my history",
 ];
 
-function pickRecordingMimeType(): string | undefined {
-  if (typeof MediaRecorder === "undefined") return undefined;
-  const candidates = [
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/ogg;codecs=opus",
-    "audio/mp4",
-  ];
-  for (const mime of candidates) {
-    if (MediaRecorder.isTypeSupported(mime)) return mime;
-  }
-  return undefined;
+const POS_STORAGE_KEY = "crystal_jarvis_widget_pos";
+const CHAT_DESKTOP_W = 384;
+const CHAT_DESKTOP_H = 510;
+const TUTORIAL_DESKTOP_W = 316;
+const TUTORIAL_DESKTOP_H = 268;
+
+function introStorageKey(role: Role): string {
+  return `crystal_jarvis_intro_seen_${role}`;
 }
 
 function makeMessageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function formatSeconds(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 export function JarvisPanel({
   role,
-  open,
-  onClose,
   accountKey,
   viewState,
   viewRevision,
   draftRevision,
   onExecuteNavigate,
   onExecuteDraftUpdate,
-  triggerButtonRef,
 }: JarvisPanelProps) {
+  const [open, setOpen] = useState(false);
+  const [hasOpenedBefore, setHasOpenedBefore] = useState(false);
+  const [firstOpenZoom, setFirstOpenZoom] = useState(false);
+  const [showIntro, setShowIntro] = useState(false);
+  const [attentionActive, setAttentionActive] = useState(false);
+
+  const [viewport, setViewport] = useState<{ w: number; h: number }>({
+    w: 1280,
+    h: 800,
+  });
+  const [position, setPosition] = useState<Point2D | null>(null);
+  const [isCustomPosition, setIsCustomPosition] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [transcribing, setTranscribing] = useState(false);
   const [micHint, setMicHint] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(
+    null
+  );
 
-  const [sessionToken, setSessionToken] = useState<string | undefined>(undefined);
+  const [sessionToken, setSessionToken] = useState<string | undefined>(
+    undefined
+  );
   const [activeClarificationToken, setActiveClarificationToken] = useState<
     string | undefined
   >(undefined);
 
+  const fabRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const recorderRef = useRef<ActiveVoiceRecorder | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
 
   // Live snapshot ref so in-flight responses check up-to-the-moment revisions (T16)
   const latestRevisionRef = useRef<ClientRevisionSnapshot>({
@@ -138,15 +175,68 @@ export function JarvisPanel({
     setSpeakingMessageId(null);
   }, []);
 
-  const stopRecordingTracks = useCallback(() => {
-    if (mediaStreamRef.current) {
-      for (const track of mediaStreamRef.current.getTracks()) {
-        track.stop();
+  // Initialize viewport, saved draggable position, and first-visit tutorial
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    setViewport({ w: vw, h: vh });
+
+    let initialPos = getDefaultWidgetPosition(vw, vh);
+    let custom = false;
+    try {
+      const saved = window.sessionStorage.getItem(POS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { x?: number; y?: number };
+        if (typeof parsed.x === "number" && typeof parsed.y === "number") {
+          initialPos = clampWidgetPosition(parsed.x, parsed.y, vw, vh);
+          custom = true;
+        }
       }
-      mediaStreamRef.current = null;
+    } catch {
+      // Ignore storage errors
     }
-    mediaRecorderRef.current = null;
-  }, []);
+    setPosition(initialPos);
+    setIsCustomPosition(custom);
+
+    try {
+      const seen = window.localStorage.getItem(introStorageKey(role));
+      if (!seen) {
+        setShowIntro(true);
+        setAttentionActive(true);
+      }
+    } catch {
+      setShowIntro(true);
+      setAttentionActive(true);
+    }
+
+    function handleResize() {
+      const nextW = window.innerWidth;
+      const nextH = window.innerHeight;
+      setViewport({ w: nextW, h: nextH });
+      setPosition((prev) =>
+        prev
+          ? clampWidgetPosition(prev.x, prev.y, nextW, nextH)
+          : getDefaultWidgetPosition(nextW, nextH)
+      );
+    }
+
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [role]);
+
+  // Recording elapsed timer
+  useEffect(() => {
+    if (!recording) {
+      setRecordingSeconds(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setRecordingSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
 
   // Reset conversation and clarification tokens whenever account switches (S-06, T14)
   useEffect(() => {
@@ -161,12 +251,13 @@ export function JarvisPanel({
   // Clean up audio & speech on unmount
   useEffect(() => {
     return () => {
-      stopRecordingTracks();
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
       stopSpeech();
     };
-  }, [stopRecordingTracks, stopSpeech]);
+  }, [stopSpeech]);
 
-  // Focus input when drawer opens
+  // Focus input when chatbot opens
   useEffect(() => {
     if (open) {
       requestAnimationFrame(() => {
@@ -180,21 +271,164 @@ export function JarvisPanel({
     messagesEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
   }, [messages, sending]);
 
-  // Escape closes the drawer and restores focus to trigger button
+  const markIntroSeen = useCallback(() => {
+    setShowIntro(false);
+    setAttentionActive(false);
+    try {
+      window.localStorage.setItem(introStorageKey(role), "1");
+    } catch {
+      // Ignore storage errors
+    }
+  }, [role]);
+
+  const dismissIntro = useCallback(() => {
+    markIntroSeen();
+  }, [markIntroSeen]);
+
+  // Escape closes chatbot or tutorial and restores focus to launcher
   useEffect(() => {
-    if (!open) return;
+    if (!open && !showIntro) return;
     function onKeyDown(e: globalThis.KeyboardEvent) {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        if (open) {
+          setOpen(false);
+        } else if (showIntro) {
+          dismissIntro();
+        }
         requestAnimationFrame(() => {
-          triggerButtonRef?.current?.focus();
+          fabRef.current?.focus();
         });
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose, triggerButtonRef]);
+  }, [open, showIntro, dismissIntro]);
+
+  const openChatWindow = useCallback(() => {
+    markIntroSeen();
+    if (!hasOpenedBefore) {
+      setHasOpenedBefore(true);
+      setFirstOpenZoom(true);
+      window.setTimeout(() => setFirstOpenZoom(false), 650);
+    }
+    setOpen(true);
+  }, [hasOpenedBefore, markIntroSeen]);
+
+  const resetWidgetPosition = useCallback(() => {
+    const def = getDefaultWidgetPosition(viewport.w, viewport.h);
+    setPosition(def);
+    setIsCustomPosition(false);
+    try {
+      window.sessionStorage.removeItem(POS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [viewport.h, viewport.w]);
+
+  // Pointer drag handlers for moving the circular robot anywhere on screen
+  function handleFabPointerDown(e: ReactPointerEvent<HTMLButtonElement>) {
+    if (e.button !== 0 || !position) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: position.x,
+      originY: position.y,
+      moved: false,
+    };
+  }
+
+  function handleFabPointerMove(e: ReactPointerEvent<HTMLButtonElement>) {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+
+    if (!drag.moved && isDragGesture(drag.startX, drag.startY, e.clientX, e.clientY)) {
+      drag.moved = true;
+      setIsDragging(true);
+    }
+
+    if (drag.moved) {
+      const next = clampWidgetPosition(
+        drag.originX + (e.clientX - drag.startX),
+        drag.originY + (e.clientY - drag.startY),
+        viewport.w,
+        viewport.h
+      );
+      setPosition(next);
+      setIsCustomPosition(true);
+    }
+  }
+
+  function handleFabPointerEnd(e: ReactPointerEvent<HTMLButtonElement>) {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStateRef.current = null;
+
+    if (drag.moved) {
+      setIsDragging(false);
+      suppressNextClickRef.current = true;
+      const finalPos = clampWidgetPosition(
+        drag.originX + (e.clientX - drag.startX),
+        drag.originY + (e.clientY - drag.startY),
+        viewport.w,
+        viewport.h
+      );
+      setPosition(finalPos);
+      try {
+        window.sessionStorage.setItem(POS_STORAGE_KEY, JSON.stringify(finalPos));
+      } catch {
+        // Ignore storage errors
+      }
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 0);
+    }
+  }
+
+  function handleFabClick() {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    if (open) {
+      setOpen(false);
+    } else {
+      openChatWindow();
+    }
+  }
+
+  // Keyboard repositioning with Shift + Arrow keys
+  function handleFabKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
+    if (!e.shiftKey || !position) return;
+    const step = 32;
+    let dx = 0;
+    let dy = 0;
+    if (e.key === "ArrowLeft") dx = -step;
+    else if (e.key === "ArrowRight") dx = step;
+    else if (e.key === "ArrowUp") dy = -step;
+    else if (e.key === "ArrowDown") dy = step;
+    else return;
+
+    e.preventDefault();
+    const next = clampWidgetPosition(
+      position.x + dx,
+      position.y + dy,
+      viewport.w,
+      viewport.h
+    );
+    setPosition(next);
+    setIsCustomPosition(true);
+    try {
+      window.sessionStorage.setItem(POS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+  }
 
   function handleReadAloud(messageId: string, text: string) {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -235,7 +469,6 @@ export function JarvisPanel({
     setSending(true);
 
     const tokenToSend = overrideClarificationToken ?? activeClarificationToken;
-    // Clear active clarification token once sent (server also enforces single-use)
     if (tokenToSend) {
       setActiveClarificationToken(undefined);
     }
@@ -423,103 +656,77 @@ export function JarvisPanel({
   async function handleToggleRecording() {
     if (transcribing || sending) return;
 
-    if (recording && mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
+    if (recording && recorderRef.current) {
+      const active = recorderRef.current;
+      recorderRef.current = null;
       setRecording(false);
-      return;
-    }
+      setTranscribing(true);
 
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === "undefined"
-    ) {
-      setMicHint(
-        "Voice recording isn't supported in this browser. Type your request below."
-      );
+      try {
+        const clip = await active.stop();
+        if (clip.blob.size <= 44 || clip.peakAmplitude < 0.002) {
+          setMicHint(
+            "No microphone audio detected. Check your mic input and try again, or type your request."
+          );
+          return;
+        }
+
+        const formData = new FormData();
+        formData.append("audio", clip.blob, clip.filename);
+        const res = await fetch("/api/ai/transcribe", {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          body: formData,
+        });
+        const data = (await res.json().catch(() => null)) as
+          | TranscribeResponse
+          | { message?: string }
+          | null;
+
+        if (!res.ok || !data || !("transcript" in data)) {
+          setMicHint(
+            data && "message" in data && typeof data.message === "string"
+              ? data.message
+              : "Could not transcribe audio. Try again or type your request."
+          );
+          return;
+        }
+
+        if (data.noSpeech || !data.transcript.trim()) {
+          setMicHint(
+            "No speech detected. Speak clearly closer to your mic or type your request."
+          );
+          return;
+        }
+
+        setInput(data.transcript);
+        setMicHint("Transcript ready — edit if needed and press Send.");
+        requestAnimationFrame(() => {
+          inputRef.current?.focus();
+        });
+      } catch {
+        setMicHint(
+          "Could not reach transcription service. Type your request or retry."
+        );
+      } finally {
+        setTranscribing(false);
+      }
       return;
     }
 
     setMicHint(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      const mimeType = pickRecordingMimeType();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-
-      audioChunksRef.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      recorder.onstop = async () => {
-        const finalMime = recorder.mimeType || mimeType || "audio/webm";
-        const blob = new Blob(audioChunksRef.current, { type: finalMime });
-        audioChunksRef.current = [];
-        stopRecordingTracks();
-
-        if (blob.size === 0) {
-          setMicHint("No audio captured. Tap the mic again or type your request.");
-          return;
-        }
-
-        setTranscribing(true);
-        try {
-          const formData = new FormData();
-          formData.append("audio", blob, "jarvis-command.webm");
-          const res = await fetch("/api/ai/transcribe", {
-            method: "POST",
-            credentials: "same-origin",
-            cache: "no-store",
-            body: formData,
-          });
-          const data = (await res.json().catch(() => null)) as
-            | TranscribeResponse
-            | { message?: string }
-            | null;
-
-          if (!res.ok || !data || !("transcript" in data)) {
-            setMicHint(
-              data && "message" in data && typeof data.message === "string"
-                ? data.message
-                : "Could not transcribe audio. Try again or type your request."
-            );
-            return;
-          }
-
-          if (data.noSpeech || !data.transcript.trim()) {
-            setMicHint(
-              "No speech detected. Try recording again or type your request."
-            );
-            return;
-          }
-
-          setInput(data.transcript);
-          setMicHint("Transcript ready — edit if needed and press Send.");
-          requestAnimationFrame(() => {
-            inputRef.current?.focus();
-          });
-        } catch {
-          setMicHint(
-            "Could not reach transcription service. Type your request or retry."
-          );
-        } finally {
-          setTranscribing(false);
-        }
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start();
+      const active = await startVoiceRecording();
+      recorderRef.current = active;
       setRecording(true);
-    } catch {
-      stopRecordingTracks();
-      setMicHint(
-        "Microphone access was denied or unavailable. Type your request below."
-      );
+    } catch (err) {
+      recorderRef.current = null;
+      const msg =
+        err instanceof Error && err.message === "UNSUPPORTED_BROWSER"
+          ? "Voice recording isn't supported in this browser. Type your request below."
+          : "Microphone access was denied or unavailable. Allow microphone permission or type your request below.";
+      setMicHint(msg);
     }
   }
 
@@ -543,13 +750,49 @@ export function JarvisPanel({
     stopSpeech();
   }
 
-  if (!open) {
-    return (
-      <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {announcement}
-      </div>
-    );
+  function handleTutorialExample(example: { text: string; autoSend?: boolean }) {
+    openChatWindow();
+    if (example.autoSend) {
+      void sendToAssistant(example.text);
+    } else {
+      setInput(example.text);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+    }
   }
+
+  const isMobile = viewport.w <= 640;
+  const effectivePos = position ?? {
+    x: Math.max(16, viewport.w - WIDGET_SIZE - 24),
+    y: Math.max(16, viewport.h - WIDGET_SIZE - 24),
+  };
+
+  const chatPlacement = useMemo(
+    () =>
+      computePopoverPlacement({
+        buttonX: effectivePos.x,
+        buttonY: effectivePos.y,
+        viewportW: viewport.w,
+        viewportH: viewport.h,
+        panelW: Math.min(CHAT_DESKTOP_W, viewport.w - 32),
+        panelH: Math.min(CHAT_DESKTOP_H, viewport.h - 104),
+      }),
+    [effectivePos.x, effectivePos.y, viewport.h, viewport.w]
+  );
+
+  const tutorialPlacement = useMemo(
+    () =>
+      computePopoverPlacement({
+        buttonX: effectivePos.x,
+        buttonY: effectivePos.y,
+        viewportW: viewport.w,
+        viewportH: viewport.h,
+        panelW: Math.min(TUTORIAL_DESKTOP_W, viewport.w - 32),
+        panelH: TUTORIAL_DESKTOP_H,
+      }),
+    [effectivePos.x, effectivePos.y, viewport.h, viewport.w]
+  );
 
   const quickPrompts =
     role === "manager" ? MANAGER_QUICK_PROMPTS : EMPLOYEE_QUICK_PROMPTS;
@@ -559,185 +802,362 @@ export function JarvisPanel({
       <div className="sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
       </div>
-      <aside
-        className="jarvis-drawer"
-        role="dialog"
-        aria-modal="false"
-        aria-labelledby="jarvisTitle"
-      >
-        <div className="jarvis-head">
-          <div>
-            <h2 id="jarvisTitle" className="jarvis-title">
-              Jarvis
-            </h2>
-            <p className="jarvis-subtitle">
+
+      {/* First-visit onboarding tutorial bubble */}
+      {showIntro && !open && position && (
+        <section
+          className="jarvis-tutorial-card"
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="jarvisTutorialTitle"
+          style={
+            isMobile
+              ? undefined
+              : {
+                  left: tutorialPlacement.left,
+                  top: tutorialPlacement.top,
+                  transformOrigin: tutorialPlacement.transformOrigin,
+                }
+          }
+        >
+          <div className="jarvis-tutorial-accent" aria-hidden="true" />
+          <div className="jarvis-tutorial-body">
+            <div className="jarvis-tutorial-head">
+              <span className="jarvis-tutorial-avatar">
+                <PencilRoboIcon size={24} />
+              </span>
+              <div>
+                <h2 id="jarvisTutorialTitle" className="jarvis-tutorial-title">
+                  Meet Jarvis
+                </h2>
+                <p className="jarvis-tutorial-tag">
+                  {role === "manager"
+                    ? "Your review task assistant"
+                    : "Your feedback assistant"}
+                </p>
+              </div>
+            </div>
+
+            <p className="jarvis-tutorial-copy">
               {role === "manager"
-                ? "Manager review assistant · Drafts require manual submit"
-                : "Employee review assistant · Private to your records"}
+                ? "You can use Jarvis to drive your tasks for you. Ask Jarvis to add a review for someone, edit a submitted review, check who's left, or open any past cycle — by typing or voice."
+                : "Ask Jarvis to read your latest feedback, explain your six-month score trend, open a past review, or suggest ways to improve — by typing or voice."}
             </p>
-          </div>
-          <div className="jarvis-head-actions">
-            {messages.length > 0 && (
+
+            {role === "manager" && (
+              <div className="jarvis-tutorial-examples">
+                <button
+                  type="button"
+                  className="jarvis-prompt-chip"
+                  onClick={() =>
+                    handleTutorialExample({
+                      text: "Open Ishita's review. Give Teamwork 4 and write ",
+                      autoSend: false,
+                    })
+                  }
+                >
+                  Add a review for Ishita
+                </button>
+                <button
+                  type="button"
+                  className="jarvis-prompt-chip"
+                  onClick={() =>
+                    handleTutorialExample({
+                      text: "Edit Karan's review to set Teamwork to 5",
+                      autoSend: false,
+                    })
+                  }
+                >
+                  Edit a review
+                </button>
+                <button
+                  type="button"
+                  className="jarvis-prompt-chip"
+                  onClick={() =>
+                    handleTutorialExample({
+                      text: "Open the July review cycle",
+                      autoSend: true,
+                    })
+                  }
+                >
+                  Open July cycle
+                </button>
+              </div>
+            )}
+
+            <p className="jarvis-tutorial-drag-tip">
+              Tip: Drag the robot button anywhere on screen, even while scrolling.
+            </p>
+
+            <div className="jarvis-tutorial-actions">
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={openChatWindow}
+              >
+                Try Jarvis
+              </button>
               <button
                 type="button"
                 className="btn btn-secondary btn-small"
-                onClick={handleClearChat}
+                onClick={dismissIntro}
               >
-                Clear
+                Got it
               </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-secondary btn-small jarvis-close-btn"
-              onClick={() => {
-                onClose();
-                requestAnimationFrame(() => {
-                  triggerButtonRef?.current?.focus();
-                });
-              }}
-              aria-label="Close Jarvis assistant"
-            >
-              Close
-            </button>
+            </div>
           </div>
-        </div>
+        </section>
+      )}
 
-        <div className="jarvis-messages" aria-live="polite">
-          {messages.length === 0 ? (
-            <div className="jarvis-empty">
-              <p className="small muted" style={{ margin: "0 0 10px" }}>
-                {role === "manager"
-                  ? "Ask Jarvis to switch cycles, check who is pending, open a review, or dictate scores and feedback."
-                  : "Ask Jarvis about your published feedback, monthly scores, six-month trend, or improvement suggestions."}
-              </p>
-              <div className="jarvis-prompts" aria-label="Suggested prompts">
-                {quickPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="jarvis-prompt-chip"
-                    onClick={() => void sendToAssistant(prompt)}
-                    disabled={sending}
-                  >
-                    {prompt}
-                  </button>
-                ))}
+      {/* Floating Chatbot Popover Window */}
+      {open && (
+        <aside
+          className={`jarvis-chat-window ${
+            firstOpenZoom ? "jarvis-chat-first-open" : ""
+          }`}
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="jarvisTitle"
+          style={
+            isMobile
+              ? undefined
+              : {
+                  left: chatPlacement.left,
+                  top: chatPlacement.top,
+                  width: Math.min(CHAT_DESKTOP_W, viewport.w - 32),
+                  height: Math.min(CHAT_DESKTOP_H, viewport.h - 104),
+                  transformOrigin: chatPlacement.transformOrigin,
+                }
+          }
+        >
+          <div className="jarvis-chat-head">
+            <div className="jarvis-chat-identity">
+              <span className="jarvis-chat-avatar">
+                <PencilRoboIcon size={24} />
+              </span>
+              <div>
+                <h2 id="jarvisTitle" className="jarvis-chat-title">
+                  Jarvis
+                </h2>
+                <p className="jarvis-chat-subtitle">
+                  {role === "manager"
+                    ? "Drafts require manual submit"
+                    : "Private to your reviews"}
+                </p>
               </div>
             </div>
-          ) : (
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`jarvis-msg jarvis-msg-${msg.sender}`}
-                role={msg.sender === "error" ? "alert" : undefined}
+            <div className="jarvis-head-actions">
+              {isCustomPosition && (
+                <button
+                  type="button"
+                  className="jarvis-head-icon-btn"
+                  onClick={resetWidgetPosition}
+                  title="Snap Jarvis back to bottom-right"
+                >
+                  Reset
+                </button>
+              )}
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  className="jarvis-head-icon-btn"
+                  onClick={handleClearChat}
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                className="jarvis-head-icon-btn"
+                onClick={() => {
+                  setOpen(false);
+                  requestAnimationFrame(() => {
+                    fabRef.current?.focus();
+                  });
+                }}
+                aria-label="Minimize Jarvis chatbot"
               >
-                {msg.sourceMonth && (
-                  <span className="jarvis-msg-meta">
-                    {formatMonthLong(msg.sourceMonth)}
-                  </span>
-                )}
-                <p className="jarvis-msg-text">{msg.text}</p>
+                ×
+              </button>
+            </div>
+          </div>
 
-                {msg.choices && msg.choices.length > 0 && (
-                  <div className="jarvis-choices">
-                    {msg.choices.map((choice) => (
+          <div className="jarvis-messages" aria-live="polite">
+            {messages.length === 0 ? (
+              <div className="jarvis-empty">
+                <p className="small muted" style={{ margin: "0 0 10px" }}>
+                  {role === "manager"
+                    ? "Tell Jarvis what to do — switch cycles, check who is pending, open a review, or dictate scores and feedback."
+                    : "Ask Jarvis about your published feedback, monthly scores, six-month trend, or improvement tips."}
+                </p>
+                <div className="jarvis-prompts" aria-label="Suggested prompts">
+                  {quickPrompts.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      className="jarvis-prompt-chip"
+                      onClick={() => void sendToAssistant(prompt)}
+                      disabled={sending}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`jarvis-msg jarvis-msg-${msg.sender}`}
+                  role={msg.sender === "error" ? "alert" : undefined}
+                >
+                  {msg.sourceMonth && (
+                    <span className="jarvis-msg-meta">
+                      {formatMonthLong(msg.sourceMonth)}
+                    </span>
+                  )}
+                  <p className="jarvis-msg-text">{msg.text}</p>
+
+                  {msg.choices && msg.choices.length > 0 && (
+                    <div className="jarvis-choices">
+                      {msg.choices.map((choice) => (
+                        <button
+                          key={`${msg.id}-${choice.value}`}
+                          type="button"
+                          className="jarvis-choice-btn"
+                          disabled={
+                            sending ||
+                            msg.clarificationToken !== activeClarificationToken
+                          }
+                          onClick={() =>
+                            void sendToAssistant(
+                              choice.value,
+                              msg.clarificationToken
+                            )
+                          }
+                        >
+                          {choice.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.speakableText && (
+                    <div className="jarvis-msg-actions">
                       <button
-                        key={`${msg.id}-${choice.value}`}
                         type="button"
-                        className="jarvis-choice-btn"
-                        disabled={
-                          sending ||
-                          msg.clarificationToken !== activeClarificationToken
-                        }
+                        className="btn btn-secondary btn-small"
                         onClick={() =>
-                          void sendToAssistant(
-                            choice.value,
-                            msg.clarificationToken
-                          )
+                          handleReadAloud(msg.id, msg.speakableText ?? "")
                         }
                       >
-                        {choice.label}
+                        {speakingMessageId === msg.id
+                          ? "Stop reading"
+                          : "Read aloud"}
                       </button>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
 
-                {msg.speakableText && (
-                  <div className="jarvis-msg-actions">
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-small"
-                      onClick={() =>
-                        handleReadAloud(msg.id, msg.speakableText ?? "")
-                      }
-                    >
-                      {speakingMessageId === msg.id ? "Stop reading" : "Read aloud"}
-                    </button>
-                  </div>
-                )}
+            {sending && (
+              <div className="jarvis-msg jarvis-msg-jarvis" aria-busy="true">
+                <p className="jarvis-msg-text muted">Thinking…</p>
               </div>
-            ))
-          )}
-
-          {sending && (
-            <div className="jarvis-msg jarvis-msg-jarvis" aria-busy="true">
-              <p className="jarvis-msg-text muted">Thinking…</p>
-            </div>
-          )}
-          <div ref={messagesEndRef} />
-        </div>
-
-        <form className="jarvis-composer" onSubmit={handleFormSubmit}>
-          {micHint && (
-            <p className="jarvis-mic-hint" role="status">
-              {micHint}
-            </p>
-          )}
-          <label htmlFor="jarvisInput" className="sr-only">
-            Ask Jarvis
-          </label>
-          <textarea
-            id="jarvisInput"
-            ref={inputRef}
-            className="jarvis-textarea"
-            rows={2}
-            maxLength={1000}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleInputKeyDown}
-            placeholder={
-              recording
-                ? "Listening… tap Stop when finished"
-                : transcribing
-                  ? "Transcribing audio…"
-                  : 'Ask Jarvis (e.g. "Hey Jarvis, …")'
-            }
-            disabled={sending || transcribing}
-          />
-          <div className="jarvis-composer-bar">
-            <button
-              type="button"
-              className={`jarvis-mic-btn ${recording ? "recording" : ""}`}
-              onClick={() => void handleToggleRecording()}
-              disabled={sending || transcribing}
-              aria-pressed={recording}
-            >
-              {recording
-                ? "Stop recording"
-                : transcribing
-                  ? "Transcribing…"
-                  : "Voice input"}
-            </button>
-            <button
-              type="submit"
-              className="btn btn-small"
-              disabled={sending || transcribing || !input.trim()}
-            >
-              {sending ? "Sending…" : "Send"}
-            </button>
+            )}
+            <div ref={messagesEndRef} />
           </div>
-        </form>
-      </aside>
+
+          <form className="jarvis-composer" onSubmit={handleFormSubmit}>
+            {micHint && (
+              <p className="jarvis-mic-hint" role="status">
+                {micHint}
+              </p>
+            )}
+            <label htmlFor="jarvisInput" className="sr-only">
+              Ask Jarvis
+            </label>
+            <textarea
+              id="jarvisInput"
+              ref={inputRef}
+              className="jarvis-textarea"
+              rows={2}
+              maxLength={1000}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder={
+                recording
+                  ? `Listening (${formatSeconds(recordingSeconds)})… tap Stop when finished`
+                  : transcribing
+                    ? "Transcribing your voice…"
+                    : 'Ask Jarvis (e.g. "Hey Jarvis, …")'
+              }
+              disabled={sending || transcribing}
+            />
+            <div className="jarvis-composer-bar">
+              <button
+                type="button"
+                className={`jarvis-mic-btn ${recording ? "recording" : ""}`}
+                onClick={() => void handleToggleRecording()}
+                disabled={sending || transcribing}
+                aria-pressed={recording}
+              >
+                {recording
+                  ? `Stop (${formatSeconds(recordingSeconds)})`
+                  : transcribing
+                    ? "Transcribing…"
+                    : "Voice input"}
+              </button>
+              <button
+                type="submit"
+                className="btn btn-small"
+                disabled={sending || transcribing || !input.trim()}
+              >
+                {sending ? "Sending…" : "Send"}
+              </button>
+            </div>
+          </form>
+        </aside>
+      )}
+
+      {/* Draggable Circular Pencil-Art Robot Launcher */}
+      <button
+        ref={fabRef}
+        type="button"
+        className={`jarvis-fab ${open ? "is-open" : ""} ${
+          attentionActive ? "jarvis-fab-attention" : ""
+        } ${isDragging ? "is-dragging" : ""}`}
+        style={
+          position
+            ? {
+                left: position.x,
+                top: position.y,
+                right: "auto",
+                bottom: "auto",
+              }
+            : undefined
+        }
+        aria-label={
+          open
+            ? "Close Jarvis chatbot (drag to reposition)"
+            : "Open Jarvis assistant (drag to move anywhere)"
+        }
+        aria-expanded={open}
+        title="Ask Jarvis · Drag to move anywhere"
+        onPointerDown={handleFabPointerDown}
+        onPointerMove={handleFabPointerMove}
+        onPointerUp={handleFabPointerEnd}
+        onPointerCancel={handleFabPointerEnd}
+        onClick={handleFabClick}
+        onKeyDown={handleFabKeyDown}
+      >
+        <PencilRoboIcon size={34} className="jarvis-fab-icon" />
+        {attentionActive && !open && (
+          <span className="jarvis-fab-badge" aria-hidden="true" />
+        )}
+      </button>
     </>
   );
 }

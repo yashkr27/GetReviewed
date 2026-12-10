@@ -1096,115 +1096,327 @@ textarea:focus-visible,
   border: 1px solid var(--divider);
 }
 
-/* Jarvis Assistant (Crystal Group theme) */
-.jarvis-toggle-btn {
+/* Jarvis Floating Pencil-Robot Chatbot Widget (Crystal Group theme) */
+.jarvis-fab {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  width: 56px;
+  height: 56px;
+  border-radius: 9999px;
+  border: 2px solid var(--navy);
+  background: var(--bg);
+  color: var(--navy);
+  box-shadow:
+    0 8px 22px rgba(15, 40, 84, 0.16),
+    inset 0 0 0 2px var(--surface);
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 36px;
+  justify-content: center;
+  padding: 0;
+  z-index: 50;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition:
+    transform 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out),
+    background-color 140ms var(--ease-out);
 }
 
-.jarvis-toggle-btn.active {
-  background: var(--surface-active);
+.jarvis-fab:hover:not(.is-dragging) {
+  transform: scale(1.06);
+  background: var(--surface);
+  box-shadow:
+    0 12px 28px rgba(15, 40, 84, 0.2),
+    inset 0 0 0 2px var(--yellow-soft);
+}
+
+.jarvis-fab.is-open {
+  background: var(--yellow-soft);
   border-color: var(--navy);
 }
 
-.jarvis-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+.jarvis-fab.is-dragging {
+  cursor: grabbing;
+  transform: scale(1.08);
+  transition: none;
+  box-shadow: 0 14px 32px rgba(15, 40, 84, 0.24);
+}
+
+.jarvis-fab-icon {
+  pointer-events: none;
+  display: block;
+}
+
+.jarvis-fab-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
   background: var(--yellow);
+  border: 2px solid var(--navy);
+  pointer-events: none;
+}
+
+/* First-visit zoom-up / zoom-down attention animation (2 cycles, then settles) */
+.jarvis-fab-attention {
+  animation: jarvisAttentionZoom 1.15s cubic-bezier(0.34, 1.56, 0.64, 1) 200ms 2;
+}
+
+@keyframes jarvisAttentionZoom {
+  0% {
+    transform: scale(1);
+    box-shadow:
+      0 8px 22px rgba(15, 40, 84, 0.16),
+      0 0 0 0 rgba(250, 194, 18, 0.65);
+  }
+  35% {
+    transform: scale(1.18);
+    box-shadow:
+      0 14px 28px rgba(15, 40, 84, 0.22),
+      0 0 0 10px rgba(250, 194, 18, 0);
+  }
+  62% {
+    transform: scale(0.94);
+  }
+  82% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 8px 22px rgba(15, 40, 84, 0.16),
+      0 0 0 0 rgba(250, 194, 18, 0);
+  }
+}
+
+/* First-visit onboarding tutorial card */
+.jarvis-tutorial-card {
+  position: fixed;
+  width: 316px;
+  background: var(--bg);
   border: 1px solid var(--navy);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(15, 40, 84, 0.16);
+  overflow: hidden;
+  z-index: 48;
+  animation: jarvisPopOpen 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.jarvis-tutorial-accent {
+  height: 4px;
+  background: var(--yellow);
+}
+
+.jarvis-tutorial-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.jarvis-tutorial-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.jarvis-tutorial-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--navy);
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
 }
 
-.jarvis-drawer {
-  position: fixed;
-  top: 64px;
-  right: 0;
-  bottom: 0;
-  width: min(410px, 100vw);
-  background: var(--bg);
-  border-left: 1px solid var(--divider);
-  box-shadow: -8px 0 24px rgba(15, 40, 84, 0.08);
-  display: flex;
-  flex-direction: column;
-  z-index: 40;
-  animation: jarvisSlideIn 180ms var(--ease-out);
-}
-
-@keyframes jarvisSlideIn {
-  from {
-    opacity: 0;
-    transform: translateX(16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-.jarvis-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--divider);
-  background: var(--surface);
-}
-
-.jarvis-title {
+.jarvis-tutorial-title {
   margin: 0;
-  font-size: 1.0625rem;
+  font-size: 0.96rem;
   font-weight: 600;
   color: var(--navy);
 }
 
-.jarvis-subtitle {
-  margin: 2px 0 0;
-  font-size: 0.78rem;
+.jarvis-tutorial-tag {
+  margin: 0;
+  font-size: 0.75rem;
   color: var(--secondary);
+}
+
+.jarvis-tutorial-copy {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--navy);
+}
+
+.jarvis-tutorial-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.jarvis-tutorial-drag-tip {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--secondary);
+}
+
+.jarvis-tutorial-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* Floating Chatbot Window */
+.jarvis-chat-window {
+  position: fixed;
+  background: var(--bg);
+  border: 1px solid var(--divider-strong);
+  border-radius: 12px;
+  box-shadow: 0 18px 44px rgba(15, 40, 84, 0.18);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 49;
+  animation: jarvisPopOpen 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.jarvis-chat-first-open {
+  animation: jarvisFirstOpenZoom 460ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes jarvisPopOpen {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes jarvisFirstOpenZoom {
+  0% {
+    opacity: 0;
+    transform: scale(0.78);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+  80% {
+    transform: scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.jarvis-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--navy);
+  color: var(--bg);
+}
+
+.jarvis-chat-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.jarvis-chat-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  background: var(--bg);
+  border: 1.5px solid var(--yellow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.jarvis-chat-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--bg);
+  line-height: 1.2;
+}
+
+.jarvis-chat-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.74rem;
+  color: rgba(254, 255, 254, 0.8);
 }
 
 .jarvis-head-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
-.jarvis-close-btn {
-  min-height: 36px;
+.jarvis-head-icon-btn {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(254, 255, 254, 0.28);
+  background: transparent;
+  color: var(--bg);
+  font-size: 0.78rem;
+  font-weight: 500;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.jarvis-head-icon-btn:hover {
+  background: rgba(254, 255, 254, 0.14);
 }
 
 .jarvis-messages {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 16px 20px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  background: var(--bg);
 }
 
 .jarvis-empty {
-  padding: 8px 0;
+  padding: 4px 0;
 }
 
 .jarvis-prompts {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .jarvis-prompt-chip {
-  min-height: 38px;
-  padding: 6px 12px;
+  min-height: 36px;
+  padding: 5px 10px;
   border-radius: 4px;
   border: 1px solid var(--divider-strong);
   background: var(--surface);
   color: var(--navy);
-  font-size: 0.8125rem;
+  font-size: 0.8rem;
   font-weight: 500;
   text-align: left;
   transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
@@ -1216,10 +1428,10 @@ textarea:focus-visible,
 }
 
 .jarvis-msg {
-  padding: 10px 12px;
-  border-radius: 6px;
+  padding: 9px 12px;
+  border-radius: 8px;
   border: 1px solid var(--divider);
-  max-width: 100%;
+  max-width: 92%;
   overflow-wrap: anywhere;
 }
 
@@ -1238,6 +1450,7 @@ textarea:focus-visible,
 
 .jarvis-msg-error {
   align-self: stretch;
+  max-width: 100%;
   background: var(--error-bg);
   border-color: var(--error);
   color: var(--error);
@@ -1251,32 +1464,32 @@ textarea:focus-visible,
   background: var(--yellow-soft);
   border: 1px solid var(--yellow);
   color: var(--navy);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
 }
 
 .jarvis-msg-text {
   margin: 0;
-  font-size: 0.875rem;
-  line-height: 1.5;
+  font-size: 0.85rem;
+  line-height: 1.48;
   white-space: pre-wrap;
 }
 
 .jarvis-choices {
-  margin-top: 10px;
+  margin-top: 8px;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .jarvis-choice-btn {
-  min-height: 38px;
-  padding: 6px 12px;
+  min-height: 36px;
+  padding: 5px 10px;
   border-radius: 4px;
   border: 1px solid var(--navy);
   background: var(--bg);
   color: var(--navy);
-  font-size: 0.8125rem;
+  font-size: 0.8rem;
   font-weight: 600;
   transition: background-color 140ms var(--ease-out);
 }
@@ -1293,9 +1506,9 @@ textarea:focus-visible,
 }
 
 .jarvis-composer {
-  padding: 12px 16px 16px;
+  padding: 10px 12px 12px;
   border-top: 1px solid var(--divider);
-  background: var(--bg);
+  background: var(--surface);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1303,19 +1516,19 @@ textarea:focus-visible,
 
 .jarvis-mic-hint {
   margin: 0;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--secondary);
 }
 
 .jarvis-textarea {
   width: 100%;
   resize: none;
-  padding: 10px 12px;
-  border-radius: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
   border: 1px solid var(--divider-strong);
   background: var(--bg);
   color: var(--navy);
-  font-size: 0.875rem;
+  font-size: 0.85rem;
   line-height: 1.45;
 }
 
@@ -1327,13 +1540,13 @@ textarea:focus-visible,
 }
 
 .jarvis-mic-btn {
-  min-height: 44px;
-  padding: 8px 14px;
+  min-height: 40px;
+  padding: 6px 12px;
   border-radius: 4px;
   border: 1px solid var(--divider-strong);
-  background: var(--surface);
+  background: var(--bg);
   color: var(--navy);
-  font-size: 0.8125rem;
+  font-size: 0.8rem;
   font-weight: 600;
   transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
 }
@@ -1357,12 +1570,21 @@ textarea:focus-visible,
 }
 
 @media (max-width: 640px) {
-  .jarvis-drawer {
-    top: 0;
-    left: 0;
-    right: 0;
-    width: 100%;
-    border-left: none;
+  .jarvis-chat-window {
+    left: 8px !important;
+    right: 8px !important;
+    bottom: 84px !important;
+    top: auto !important;
+    width: auto !important;
+    height: min(72vh, 520px) !important;
+  }
+
+  .jarvis-tutorial-card {
+    left: 12px !important;
+    right: 12px !important;
+    bottom: 90px !important;
+    top: auto !important;
+    width: auto !important;
   }
 }
 

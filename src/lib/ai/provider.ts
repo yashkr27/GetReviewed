@@ -2,6 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import {
   AiConfigError,
   PROVIDER_TIMEOUT_MS,
+  TRANSCRIBE_TIMEOUT_MS,
   getAiConfig,
 } from "./config";
 import type { DraftFieldKey, QueueFilterMode, ScoreFieldKey, TranscribeResponse } from "./types";
@@ -339,16 +340,16 @@ class GeminiAiProvider implements AiProvider {
           model: config.transcribeModel,
           store: false,
           system_instruction:
-            "Transcribe spoken commands for a performance check-in app. Preserve employee names, month names, integer scores (1-5), and verbal corrections verbatim. Do not answer questions. If the clip is silent or unintelligible, set speechDetected=false and transcript=''.",
+            "You are a speech-to-text transcriber for a workplace review assistant called Jarvis. Listen carefully to the audio clip and transcribe all spoken English words verbatim. Preserve employee names, month names, scores (digits 1 to 5), and self-corrections (e.g. 'actually, 3'). Do not answer questions or add commentary. Only set speechDetected=false and transcript='' if the clip is completely silent or contains zero recognizable human speech.",
           input: [
             {
               type: "text",
-              text: "Transcribe the attached audio clip verbatim and return JSON.",
+              text: "Transcribe every spoken word in the attached audio clip verbatim and return JSON matching the schema.",
             },
             {
               type: "audio",
               data: params.audioBase64,
-              mime_type: params.mimeType as "audio/webm",
+              mime_type: params.mimeType as "audio/wav",
             },
           ],
           response_format: {
@@ -358,7 +359,7 @@ class GeminiAiProvider implements AiProvider {
           },
         },
         {
-          timeout_ms: PROVIDER_TIMEOUT_MS,
+          timeout_ms: TRANSCRIBE_TIMEOUT_MS,
           retries: { strategy: "none" },
         }
       );
@@ -368,17 +369,26 @@ class GeminiAiProvider implements AiProvider {
         return { transcript: "", noSpeech: true };
       }
 
-      const parsed = JSON.parse(raw) as {
-        speechDetected?: boolean;
-        transcript?: string;
-      };
-      const transcript =
-        typeof parsed.transcript === "string" ? parsed.transcript.trim() : "";
-      const noSpeech = parsed.speechDetected === false || transcript.length === 0;
-      return {
-        transcript: noSpeech ? "" : transcript,
-        noSpeech,
-      };
+      try {
+        const parsed = JSON.parse(raw) as {
+          speechDetected?: boolean;
+          transcript?: string;
+        };
+        const transcript =
+          typeof parsed.transcript === "string" ? parsed.transcript.trim() : "";
+        const noSpeech =
+          parsed.speechDetected === false || transcript.length === 0;
+        return {
+          transcript: noSpeech ? "" : transcript,
+          noSpeech,
+        };
+      } catch {
+        // Fallback if model returned plain unwrapped text
+        return {
+          transcript: raw,
+          noSpeech: raw.length === 0,
+        };
+      }
     } catch (err) {
       throw classifyProviderError(err);
     }

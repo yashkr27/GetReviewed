@@ -13,6 +13,7 @@ export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const MAX_AUDIO_BYTES = 5 * 1024 * 1024; // 5 MB
 export const MAX_MESSAGE_LENGTH = 1000;
 export const PROVIDER_TIMEOUT_MS = 15_000;
+export const TRANSCRIBE_TIMEOUT_MS = 25_000;
 export const CLARIFICATION_TTL_MS = 5 * 60 * 1000; // 5 minutes
 export const SESSION_STATE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const MAX_TOOL_ITERATIONS = 3;
@@ -20,6 +21,7 @@ export const RATE_LIMIT_PER_MINUTE = 20;
 
 const GEMINI_AUDIO_MIME_MAP: Record<string, string> = {
   "audio/webm": "audio/webm",
+  "video/webm": "audio/webm",
   "audio/wav": "audio/wav",
   "audio/x-wav": "audio/wav",
   "audio/wave": "audio/wav",

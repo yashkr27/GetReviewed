@@ -1,0 +1,119 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { PencilRoboIcon } from "@/components/PencilRoboIcon";
+import { JarvisPanel } from "@/components/JarvisPanel";
+import {
+  downsampleFloat32,
+  encodePcmToWav,
+} from "@/lib/ai/audio-recorder";
+import { normalizeAudioMimeType } from "@/lib/ai/config";
+import {
+  WIDGET_SIZE,
+  clampWidgetPosition,
+  computePopoverPlacement,
+  getDefaultWidgetPosition,
+  isDragGesture,
+} from "@/lib/ai/floating-widget";
+
+describe("Floating pencil-robot Jarvis widget & WAV recorder", () => {
+  it("clamps dragged launcher positions safely inside viewport bounds", () => {
+    const def = getDefaultWidgetPosition(1280, 800);
+    expect(def).toEqual({ x: 1280 - WIDGET_SIZE - 24, y: 800 - WIDGET_SIZE - 24 });
+
+    // Dragging beyond top-left clamps to viewport margin (16, 16)
+    expect(clampWidgetPosition(-100, -40, 1280, 800)).toEqual({ x: 16, y: 16 });
+
+    // Dragging beyond bottom-right clamps cleanly inside viewport
+    expect(clampWidgetPosition(5000, 3000, 1280, 800)).toEqual({
+      x: 1280 - WIDGET_SIZE - 16,
+      y: 800 - WIDGET_SIZE - 16,
+    });
+  });
+
+  it("flips chatbot popover placement cleanly for bottom-right and top-left quadrants", () => {
+    const bottomRight = computePopoverPlacement({
+      buttonX: 1200,
+      buttonY: 720,
+      viewportW: 1280,
+      viewportH: 800,
+      panelW: 384,
+      panelH: 500,
+    });
+    expect(bottomRight.vertical).toBe("above");
+    expect(bottomRight.horizontal).toBe("left");
+    expect(bottomRight.transformOrigin).toBe("bottom right");
+    expect(bottomRight.left).toBeGreaterThanOrEqual(16);
+    expect(bottomRight.top).toBeGreaterThanOrEqual(16);
+
+    const topLeft = computePopoverPlacement({
+      buttonX: 16,
+      buttonY: 16,
+      viewportW: 1280,
+      viewportH: 800,
+      panelW: 384,
+      panelH: 500,
+    });
+    expect(topLeft.vertical).toBe("below");
+    expect(topLeft.horizontal).toBe("right");
+    expect(topLeft.transformOrigin).toBe("top left");
+    expect(topLeft.left).toBe(16);
+    expect(topLeft.top).toBe(16 + WIDGET_SIZE + 12);
+  });
+
+  it("distinguishes click taps from drag gestures", () => {
+    expect(isDragGesture(100, 100, 103, 102)).toBe(false);
+    expect(isDragGesture(100, 100, 112, 100)).toBe(true);
+  });
+
+  it("encodes 16 kHz mono PCM samples into a valid RIFF/WAVE header and normalizes video/webm", () => {
+    const input48k = new Float32Array(480);
+    for (let i = 0; i < input48k.length; i++) {
+      input48k[i] = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.5;
+    }
+    const down16k = downsampleFloat32(input48k, 48000, 16000);
+    expect(down16k.length).toBe(160);
+
+    const wav = encodePcmToWav(down16k, 16000);
+    expect(wav.byteLength).toBe(44 + down16k.length * 2);
+
+    const view = new DataView(wav);
+    const riff = String.fromCharCode(
+      view.getUint8(0),
+      view.getUint8(1),
+      view.getUint8(2),
+      view.getUint8(3)
+    );
+    const wave = String.fromCharCode(
+      view.getUint8(8),
+      view.getUint8(9),
+      view.getUint8(10),
+      view.getUint8(11)
+    );
+    expect(riff).toBe("RIFF");
+    expect(wave).toBe("WAVE");
+    expect(view.getUint32(24, true)).toBe(16000);
+    expect(view.getUint16(22, true)).toBe(1);
+    expect(normalizeAudioMimeType("video/webm;codecs=opus")).toBe("audio/webm");
+  });
+
+  it("renders the pencil-art robot icon inside the floating circular Jarvis launcher", () => {
+    const iconHtml = renderToStaticMarkup(React.createElement(PencilRoboIcon));
+    expect(iconHtml).toContain('stroke="#0F2854"');
+    expect(iconHtml).toContain('fill="#FAC212"');
+
+    const panelHtml = renderToStaticMarkup(
+      React.createElement(JarvisPanel, {
+        role: "manager",
+        accountKey: "manager:Ananya Verma",
+        viewState: { selectedMonth: "2026-12" },
+        viewRevision: 0,
+        draftRevision: 0,
+        onExecuteNavigate: async () => ({ ok: true }),
+      })
+    );
+    expect(panelHtml).toContain("jarvis-fab");
+    expect(panelHtml).toContain("Open Jarvis assistant (drag to move anywhere)");
+    expect(panelHtml).toContain('stroke="#0F2854"');
+  });
+});

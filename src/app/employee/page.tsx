@@ -26,12 +26,10 @@ export default function EmployeeDashboardPage() {
   const [history, setHistory] = useState<EmployeeHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [jarvisOpen, setJarvisOpen] = useState(false);
   const [highlightedMonth, setHighlightedMonth] = useState<string | null>(null);
 
   const timelineHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const trendHeadingRef = useRef<HTMLHeadingElement | null>(null);
-  const jarvisTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -145,13 +143,7 @@ export default function EmployeeDashboardPage() {
 
   return (
     <>
-      <AppHeader
-        role="employee"
-        displayName={displayName || undefined}
-        jarvisOpen={jarvisOpen}
-        onToggleJarvis={() => setJarvisOpen((prev) => !prev)}
-        jarvisTriggerRef={jarvisTriggerRef}
-      />
+      <AppHeader role="employee" displayName={displayName || undefined} />
       <main className="page-shell">
         <div className="page-header">
           <div>
@@ -349,14 +341,11 @@ export default function EmployeeDashboardPage() {
       </main>
       <JarvisPanel
         role="employee"
-        open={jarvisOpen}
-        onClose={() => setJarvisOpen(false)}
         accountKey={`employee:${displayName}`}
         viewState={jarvisViewState}
         viewRevision={0}
         draftRevision={0}
         onExecuteNavigate={handleJarvisNavigate}
-        triggerButtonRef={jarvisTriggerRef}
       />
     </>
   );
